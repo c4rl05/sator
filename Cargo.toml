@@ -1,9 +1,10 @@
 [package]
 name = "sator"
-version = "0.1.0"
+version = "0.0.1"
 edition = "2024"
 description = "Deterministic procedural content generation"
 license = "MIT"
+repository = "https://github.com/c4rl05/sator"
 
 [[example]]
 name = "checksum"
