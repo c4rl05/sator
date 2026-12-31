@@ -1,0 +1,168 @@
+# Sator architecture
+
+Initial draft, 30 December 2026. Nothing here has been built.
+
+## What Sator is
+
+A general-purpose, deterministic procedural content generation library written in Rust, for native and WebAssembly.
+
+It takes a description of how to build something and returns geometry with attributes. It does not draw, play sound, read files or know what the geometry is for.
+
+It combines three ideas:
+
+| From | What Sator takes | Question it answers |
+|---|---|---|
+| Houdini | The data model | What is geometry? |
+| Blender Geometry Nodes | Fields | How are values described? |
+| Unreal Engine PCG | Partitioned worlds | How is something too large to build at once generated? |
+
+## Principles
+
+1. **The data model is Houdini's.** When there is a question about how it should behave, the answer is what Houdini does.
+2. **Same input, same result.** On every platform, in any order, with any number of threads.
+3. **It starts small.** The data model is complete from the start. Operations are added when asked for, together with their immediate family.
+4. **It has no opinion about its use.** Nothing in the library refers to a particular application, renderer or engine.
+
+## Overview
+
+```
+ DESCRIPTION                       SATOR                        RESULT
+┌──────────────────┐     ┌──────────────────────────┐     ┌──────────────────┐
+│ operations       │     │ OPERATIONS               │     │ GEOMETRY         │
+│ and their fields │ ──► │ geometry in, geometry out│ ──► │ points, vertices,│
+│ seed             │     ├──────────────────────────┤     │ primitives,      │
+│ input geometry   │     │ FIELDS                   │     │ detail, and      │
+└──────────────────┘     │ values for each element  │     │ their attributes │
+                         ├──────────────────────────┤     └──────────────────┘
+                         │ DATA MODEL               │
+                         └──────────────────────────┘
+```
+
+## Data model
+
+The same as Houdini's. A piece of geometry has four levels, and attributes can live on any of them.
+
+| Level | What it is |
+|---|---|
+| **Point** | A position in space. It can be shared by several primitives, or belong to none |
+| **Vertex** | A corner of one primitive. It refers to a point |
+| **Primitive** | A shape made of vertices, such as a polygon or a curve |
+| **Detail** | The whole geometry. There is exactly one |
+
+Two triangles that share an edge have 4 points, 6 vertices, 2 primitives and 1 detail:
+
+```
+ point 0 ───── point 1        primitive 0   vertices 0 1 2   →  points 0 1 2
+    │        ╱    │           primitive 1   vertices 3 4 5   →  points 2 1 3
+    │  0   ╱   1  │
+    │    ╱        │
+ point 2 ───── point 3
+```
+
+Points without primitives are valid geometry. Scattered points and grids of points are the common case.
+
+### Attributes
+
+An attribute is a named value stored for every element of one level. It has:
+
+- a **name**, such as `P` or `Cd`
+- a **level**: point, vertex, primitive or detail
+- a **type**: integer, float or string, with a size, such as 3 floats, or an array of them
+- a **meaning**, such as position, vector, normal, color or quaternion, which decides how a transform affects it
+- a **default**, used for new elements
+
+Rules, as in Houdini:
+
+- Every point has a position, `P`.
+- The same name can exist on more than one level. When one value is needed, the most specific level wins: vertex, then point, then primitive, then detail.
+- Moving an attribute from one level to another is an explicit operation, called promotion.
+- Standard names keep their Houdini meaning, including `P`, `N`, `Cd`, `Alpha`, `uv`, `pscale`, `scale`, `orient`, `up`, `v`, `id` and `name`.
+
+### Groups
+
+A group is a named set of points, vertices, primitives or edges. Operations can be limited to a group.
+
+### Numbers and identity
+
+Elements are numbered from 0 with no gaps, so removing one renumbers those after it. When an element has to be recognized later, it carries an `id` attribute. Randomness follows `id` when there is one, so removing an element does not change the others.
+
+## Operations
+
+An operation takes geometry and returns new geometry. Its inputs never change. Data that an operation leaves alone is shared with the result, not copied.
+
+Operations can be chained, and a chain can be described as data. That allows it to be saved, sent, edited and run without compiling Rust.
+
+The saved format is JSON, fields included. Sator converts a chain to and from JSON text, and the application handles the files. Geometry is not saved as JSON: results stay as plain arrays.
+
+## Fields
+
+A field is a description of a value, computed later for each element. It can read:
+
+- attributes of the element
+- its number and position
+- a seed, for randomness
+- noise and ordinary math
+
+A field has no value by itself. It gets one when an operation evaluates it on some geometry, so the same field works on any geometry that has what it reads.
+
+Most operation settings accept a field in place of a fixed value. For example:
+
+```
+ grid of points
+   → delete points       where distance from the Z axis < 3
+   → set pscale          to noise(P) × 0.5
+   → set orient          to a turn that grows with P.z
+```
+
+This keeps the number of operations low. A tunnel, a checker pattern and a twist need no operations of their own: they are fields.
+
+A field reads attributes from the level it is evaluated on. Reading from another level requires promotion first, as in Houdini. Blender converts between levels automatically, and Sator does not.
+
+## Partitioned worlds
+
+A world too large to build at once is divided into cells, and each cell is generated when needed. This is not part of the first version, but it sets one rule that applies from the start:
+
+**A result depends on seed and position, never on what was generated before it.**
+
+A cell generated twice, or in a different order, is identical.
+
+## Determinism
+
+The same description, seed and version of Sator give the same result, bit for bit, on native and WebAssembly.
+
+- Functions such as sine and cosine differ between platforms, so Sator uses its own implementation of them.
+- Threads can change how long something takes, never the result.
+- There is no hidden state: no global random generator, clock or environment.
+- Seeds are 32-bit whole numbers. JavaScript cannot hold every 64-bit number exactly, so a larger seed could change when a saved chain passes through it.
+
+Work done on a GPU is outside this guarantee.
+
+## Using it
+
+- **From Rust**, natively or compiled to WebAssembly as part of an application. There is no JavaScript API for now.
+- **The caller decides when and where it runs.** Sator starts no threads by itself, and its work can run on a background thread.
+- **Results are plain arrays**, one per attribute, ready to be read directly or uploaded to a GPU.
+
+## First version
+
+- The data model: four levels, attributes and groups
+- Fields: attributes, math, noise and randomness
+- Operations: create a grid of points, delete by field, set an attribute from a field
+- Primitives: polygons, closed and open
+
+Everything else waits until it is asked for, including other kinds of primitive.
+
+## How it grows
+
+1. Only add what has been asked for, and its immediate family. No other features, options or experiments for later.
+2. A family is the small set that people expect to find together. Asking for sine also brings cosine and tangent. Asking for union also brings intersection and subtraction. If it is not obvious that something belongs, it waits until it is asked for.
+3. Before adding an operation, check whether a field already does it.
+4. Prefer changing what exists to adding something new.
+5. No benchmarks or optimization unless asked.
+6. The API can change freely until 1.0.
+
+## Open questions
+
+1. **Layout of a saved chain.** How operations and fields are arranged in the JSON, and how it is versioned.
+2. **Winding order.** Houdini's polygons are clockwise, while most real-time formats expect counter-clockwise. Following Houdini means converting on output.
+3. **Custom operations.** Whether an application can add its own operations and fields without changing Sator.
