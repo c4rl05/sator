@@ -22,6 +22,7 @@ It combines three ideas:
 2. **Same input, same result.** On every platform, in any order, with any number of threads.
 3. **It starts small.** The data model is complete from the start. Operations are added when asked for, together with their immediate family.
 4. **It has no opinion about its use.** Nothing in the library refers to a particular application, renderer or engine.
+5. **It is easy for AI agents to use.** An agent should be able to write a description, run it and correct its own mistakes from what Sator returns, without a person looking at the result. What helps an agent helps people too.
 
 ## Overview
 
@@ -117,6 +118,19 @@ Most operation settings accept a field in place of a fixed value. For example:
 This keeps the number of operations low. A tunnel, a checker pattern and a twist need no operations of their own: they are fields.
 
 A field reads attributes from the level it is evaluated on. Reading from another level requires promotion first, as in Houdini. Blender converts between levels automatically, and Sator does not.
+
+## Errors
+
+Errors are part of the API. For an agent, they are often the only way to find out what went wrong, so each one:
+
+- says **what is wrong**, with the names, levels, sizes and numbers involved
+- says **how to fix it**, when there is a clear way
+- never suggests something that would not work
+- has its own type and values, so that code can react without reading the text
+
+A mistake is never corrected or ignored silently. An operation that cannot do what was asked returns an error, and does not do something similar instead.
+
+For example: *the attribute weight has size 1 and the field has size 3: to replace it, remove it first*.
 
 ## Partitioned worlds
 
