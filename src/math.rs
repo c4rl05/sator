@@ -68,9 +68,15 @@ pub(crate) fn hash(values: &[u32]) -> u32 {
     h
 }
 
-/// A number from 0 up to, and not including, 1.
+/// A number from 0 up to, and not including, 1. That is also true once stored as 32 bits.
 pub(crate) fn unit(hash: u32) -> f64 {
-    hash as f64 / 4_294_967_296.0
+    const HIGHEST: f64 = 1.0 - f32::EPSILON as f64 / 2.0;
+    (hash as f64 / 4_294_967_296.0).min(HIGHEST)
+}
+
+/// Gives every NaN the same bits. Platforms differ in the ones that calculations produce.
+pub(crate) fn same_nan(x: f32) -> f32 {
+    if x.is_nan() { f32::from_bits(0x7FC0_0000) } else { x }
 }
 
 /// Gradient noise, from about -1 to 1. It is 0 at whole coordinates.

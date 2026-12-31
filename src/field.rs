@@ -12,7 +12,7 @@ pub enum Field {
     Attribute(String),
     /// The number of the element.
     Number,
-    /// Numbers from 0 to 1, different for each element. They follow `id` when there is one.
+    /// Numbers from 0 up to, and not including, 1, different for each element. They follow `id` when there is one.
     Random { size: usize, seed: u32 },
     /// Smooth noise from about -1 to 1, at a position of up to 3 coordinates.
     Noise { position: Box<Field>, seed: u32 },

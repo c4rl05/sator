@@ -1,10 +1,12 @@
 //! Operations take geometry and return new geometry. Their inputs never change.
 
-use crate::{Attribute, Error, Field, Geometry, Level, Meaning, Values};
+use crate::{Attribute, Error, Field, Geometry, Level, Meaning, Values, math};
 
 /// A box of points centered on the origin. X changes fastest, then Y, then Z.
 pub fn grid(count: [u32; 3], spacing: [f32; 3]) -> Geometry {
-    let place = |axis: usize, i: u32| (i as f32 - (count[axis].max(1) - 1) as f32 * 0.5) * spacing[axis];
+    let place = |axis: usize, i: u32| {
+        math::same_nan((i as f32 - (count[axis].max(1) - 1) as f32 * 0.5) * spacing[axis])
+    };
     let mut positions = Vec::with_capacity(count.iter().map(|&n| n as usize).product());
     for z in 0..count[2] {
         for y in 0..count[1] {
@@ -40,20 +42,32 @@ pub fn delete(geometry: &Geometry, level: Level, selection: &Field) -> Result<Ge
 ///
 /// An attribute that exists keeps its type, meaning and default. A new one holds floats, and
 /// standard names such as `N` get their usual meaning. `id` holds whole numbers.
+///
+/// Fields are numbers, so an attribute that holds text or arrays cannot be set. To replace
+/// one, remove it first.
 pub fn set_attribute(geometry: &Geometry, level: Level, name: &str, value: &Field) -> Result<Geometry, Error> {
     let column = value.evaluate(geometry, level)?;
-    let existing = geometry.attribute(level, name).filter(|attribute| !attribute.is_array());
+    let existing = geometry.attribute(level, name);
+    if let Some(existing) = existing {
+        let unsuitable = |reason| Err(Error::UnsuitableAttribute { name: name.into(), reason });
+        if existing.is_array() {
+            return unsuitable("it holds arrays");
+        }
+        if existing.strings().is_some() {
+            return unsuitable("it holds text");
+        }
+    }
     let whole = existing.map_or(name == "id", |attribute| attribute.ints().is_some());
     let values = if whole {
         Values::Int(column.values.iter().map(|&x| x.floor() as i32).collect())
     } else {
-        Values::Float(column.values.iter().map(|&x| x as f32).collect())
+        Values::Float(column.values.iter().map(|&x| math::same_nan(x as f32)).collect())
     };
     let mut attribute = Attribute::new(column.size, values)?;
     match existing {
         Some(existing) => {
             attribute = attribute.with_meaning(existing.meaning());
-            if existing.size() == column.size && existing.strings().is_none() {
+            if existing.size() == column.size {
                 attribute = attribute.with_default(existing.default().clone())?;
             }
         }

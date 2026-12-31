@@ -105,6 +105,41 @@ fn randomness_follows_id() {
 }
 
 #[test]
+fn randomness_never_reaches_one() {
+    // With seed 5, these produce numbers so close to 1 that 32 bits would round them up.
+    let mut g = Geometry::from_points(vec![[0.0; 3]; 2]);
+    g.set_attribute(Level::Point, "id", Attribute::new(1, Values::Int(vec![24703264, 84196775])).unwrap()).unwrap();
+    assert!(numbers(&g, &Field::random(1, 5)).iter().all(|&x| x > 0.999 && x < 1.0));
+    assert!(numbers(&g, &(Field::random(1, 5) * 6.0)).iter().all(|&x| x < 6.0));
+}
+
+#[test]
+fn every_nan_has_the_same_bits() {
+    let g = grid([2, 1, 1], [1.0; 3]);
+    let zero = || Field::position() * 0.0;
+    for field in [zero() / zero(), (zero() - 1.0).sqrt(), -(zero() / zero())] {
+        assert!(numbers(&g, &field).iter().all(|x| x.to_bits() == 0x7FC0_0000));
+    }
+    let g = grid([1, 1, 1], [f32::INFINITY; 3]);
+    assert!(g.positions().iter().all(|x| x.to_bits() == 0x7FC0_0000));
+}
+
+#[test]
+fn setting_never_replaces_text_or_arrays() {
+    let mut g = Geometry::from_points(vec![[0.0; 3]; 2]);
+    let text = Attribute::new(1, Values::String(vec!["a".into(), "b".into()])).unwrap();
+    let list = Attribute::arrays(1, &[2, 0], Values::Float(vec![1.0, 2.0])).unwrap();
+    g.set_attribute(Level::Point, "name", text).unwrap();
+    g.set_attribute(Level::Point, "list", list).unwrap();
+    for (name, reason) in [("name", "it holds text"), ("list", "it holds arrays")] {
+        let error = set_attribute(&g, Level::Point, name, &1.0.into()).unwrap_err();
+        assert_eq!(error, Error::UnsuitableAttribute { name: name.into(), reason });
+        g.remove_attribute(Level::Point, name);
+        assert!(set_attribute(&g, Level::Point, name, &1.0.into()).is_ok());
+    }
+}
+
+#[test]
 fn noise_is_smooth_and_zero_at_whole_coordinates() {
     let line = set_attribute(&grid([200, 1, 1], [0.05; 3]), Level::Point, "P", &(Field::position() + 0.5 * 0.05)).unwrap();
     let values = numbers(&line, &Field::noise(Field::position() + [0.0, 0.3, 0.7], 1));
