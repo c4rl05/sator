@@ -1,0 +1,25 @@
+{
+  "name": "sator-wasm",
+  "version": "0.1.0",
+  "description": "Deterministic procedural content generation, powered by Rust and WebAssembly.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/c4rl05/sator.git",
+    "directory": "js"
+  },
+  "keywords": ["procedural-generation", "geometry", "webassembly"],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "files": ["index.js", "index.d.ts", "wasm-bytes.js"],
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test.mjs",
+    "prepack": "npm run build && npm test"
+  }
+}

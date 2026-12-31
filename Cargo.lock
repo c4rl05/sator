@@ -4,4 +4,11 @@ version = 4
 
 [[package]]
 name = "sator"
-version = "0.0.1"
+version = "0.1.0"
+
+[[package]]
+name = "sator-wasm"
+version = "0.0.0"
+dependencies = [
+ "sator",
+]

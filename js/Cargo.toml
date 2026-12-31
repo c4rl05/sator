@@ -1,0 +1,12 @@
+[package]
+name = "sator-wasm"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+path = "lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+sator = { path = ".." }

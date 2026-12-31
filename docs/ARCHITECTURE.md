@@ -139,7 +139,8 @@ Work done on a GPU is outside this guarantee.
 
 ## Using it
 
-- **From Rust**, natively or compiled to WebAssembly as part of an application. There is no JavaScript API for now.
+- **From Rust**, natively or compiled to WebAssembly as part of an application.
+- **From JavaScript**, with the `sator-wasm` package in `js`. It only creates grids for now.
 - **The caller decides when and where it runs.** Sator starts no threads by itself, and its work can run on a background thread.
 - **Results are plain arrays**, one per attribute, ready to be read directly or uploaded to a GPU.
 
