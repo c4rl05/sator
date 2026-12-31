@@ -40,11 +40,11 @@ pub fn delete(geometry: &Geometry, level: Level, selection: &Field) -> Result<Ge
 
 /// Sets an attribute from a field, creating it if needed.
 ///
-/// An attribute that exists keeps its type, meaning and default. A new one holds floats, and
+/// An attribute that exists keeps its type, size, meaning and default. A new one holds floats, and
 /// standard names such as `N` get their usual meaning. `id` holds whole numbers.
 ///
-/// Fields are numbers, so an attribute that holds text or arrays cannot be set. To replace
-/// one, remove it first.
+/// Fields are numbers, so an attribute that holds text or arrays cannot be set, and neither can
+/// one with another size than the field. To replace one, remove it first.
 pub fn set_attribute(geometry: &Geometry, level: Level, name: &str, value: &Field) -> Result<Geometry, Error> {
     let column = value.evaluate(geometry, level)?;
     let existing = geometry.attribute(level, name);
@@ -56,6 +56,13 @@ pub fn set_attribute(geometry: &Geometry, level: Level, name: &str, value: &Fiel
         if existing.strings().is_some() {
             return unsuitable("it holds text");
         }
+        if existing.size() != column.size {
+            // The position cannot be removed, so that is not the advice to give.
+            if level == Level::Point && name == "P" {
+                return unsuitable("a position is 3 floats");
+            }
+            return Err(Error::AttributeSize { name: name.into(), size: existing.size(), found: column.size });
+        }
     }
     let whole = existing.map_or(name == "id", |attribute| attribute.ints().is_some());
     let values = if whole {
@@ -66,10 +73,7 @@ pub fn set_attribute(geometry: &Geometry, level: Level, name: &str, value: &Fiel
     let mut attribute = Attribute::new(column.size, values)?;
     match existing {
         Some(existing) => {
-            attribute = attribute.with_meaning(existing.meaning());
-            if existing.size() == column.size {
-                attribute = attribute.with_default(existing.default().clone())?;
-            }
+            attribute = attribute.with_meaning(existing.meaning()).with_default(existing.default().clone())?;
         }
         None => attribute = attribute.with_meaning(standard_meaning(name)),
     }

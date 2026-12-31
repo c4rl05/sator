@@ -140,6 +140,29 @@ fn setting_never_replaces_text_or_arrays() {
 }
 
 #[test]
+fn setting_never_changes_the_size() {
+    let mut g = Geometry::from_points(vec![[0.0; 3]; 2]);
+    let half = Values::Float(vec![0.5]);
+    let weight = Attribute::new(1, Values::Float(vec![1.0, 2.0])).unwrap().with_default(half.clone()).unwrap();
+    g.set_attribute(Level::Point, "weight", weight).unwrap();
+
+    let same = set_attribute(&g, Level::Point, "weight", &3.0.into()).unwrap();
+    let same = same.attribute(Level::Point, "weight").unwrap();
+    assert_eq!((same.floats().unwrap(), same.default()), (&[3.0, 3.0][..], &half));
+
+    let error = set_attribute(&g, Level::Point, "weight", &Field::position()).unwrap_err();
+    assert_eq!(error, Error::AttributeSize { name: "weight".into(), size: 1, found: 3 });
+    assert_eq!(error.to_string(), "the attribute weight has size 1 and the field has size 3: to replace it, remove it first");
+    g.remove_attribute(Level::Point, "weight");
+    let replaced = set_attribute(&g, Level::Point, "weight", &Field::position()).unwrap();
+    assert_eq!(replaced.attribute(Level::Point, "weight").unwrap().size(), 3);
+
+    // The position cannot be removed, so its error does not suggest it.
+    let error = set_attribute(&g, Level::Point, "P", &1.0.into()).unwrap_err();
+    assert_eq!(error, Error::UnsuitableAttribute { name: "P".into(), reason: "a position is 3 floats" });
+}
+
+#[test]
 fn noise_is_smooth_and_zero_at_whole_coordinates() {
     let line = set_attribute(&grid([200, 1, 1], [0.05; 3]), Level::Point, "P", &(Field::position() + 0.5 * 0.05)).unwrap();
     let values = numbers(&line, &Field::noise(Field::position() + [0.0, 0.3, 0.7], 1));
