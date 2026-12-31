@@ -162,6 +162,30 @@ fn setting_never_changes_the_size() {
 }
 
 #[test]
+fn integers_are_rounded_down_and_never_cut() {
+    let g = Geometry::from_points(vec![[0.0; 3]; 2]);
+    let set = |field: Field| set_attribute(&g, Level::Point, "id", &field);
+    let ids = |field| set(field).unwrap().attribute(Level::Point, "id").unwrap().ints().unwrap().to_vec();
+    assert_eq!(ids(Field::Number - 0.5), [-1, 0]);
+    // The lowest and highest that fit, also before rounding down.
+    assert_eq!(ids(Field::Number * 4294967295.0 - 2147483648.0), [i32::MIN, i32::MAX]);
+    assert_eq!(ids(2147483647.9.into()), [i32::MAX; 2]);
+
+    let only_second = |x: f64| Field::Number.select(x, 0.0);
+    for (x, text) in [(f64::NAN, "NaN"), (f64::INFINITY, "inf"), (2147483648.0, "2147483648"), (-2147483648.5, "-2147483648.5")] {
+        let expected = format!(
+            "the point attribute id holds integers, and the field gives {text} for point 1: \
+             it has to be from -2147483648 to 2147483647"
+        );
+        assert_eq!(set(only_second(x)).unwrap_err().to_string(), expected);
+    }
+    // The element is named, not the position among all the numbers.
+    let pair = Field::vector([0.0.into(), only_second(3e9)]);
+    let error = set(pair).unwrap_err();
+    assert_eq!(error, Error::IntegerRange { name: "id".into(), level: Level::Point, number: 1, value: 3e9 });
+}
+
+#[test]
 fn noise_is_smooth_and_zero_at_whole_coordinates() {
     let line = set_attribute(&grid([200, 1, 1], [0.05; 3]), Level::Point, "P", &(Field::position() + 0.5 * 0.05)).unwrap();
     let values = numbers(&line, &Field::noise(Field::position() + [0.0, 0.3, 0.7], 1));

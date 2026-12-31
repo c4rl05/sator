@@ -40,7 +40,8 @@ pub fn delete(geometry: &Geometry, level: Level, selection: &Field) -> Result<Ge
 /// Sets an attribute from a field, creating it if needed.
 ///
 /// An attribute that exists keeps its type, size, meaning and default. A new one holds floats, and
-/// standard names such as `N` get their usual meaning. `id` holds whole numbers.
+/// standard names such as `N` get their usual meaning. `id` holds integers. Numbers are rounded
+/// down for attributes that hold integers, and have to fit in 32 bits.
 ///
 /// Fields are numbers, so an attribute that holds text or arrays cannot be set, and neither can
 /// one with another size than the field. To replace one, remove it first.
@@ -62,7 +63,15 @@ pub fn set_attribute(geometry: &Geometry, level: Level, name: &str, value: &Fiel
     }
     let whole = existing.map_or(name == "id", |attribute| attribute.ints().is_some());
     let values = if whole {
-        Values::Int(column.values.iter().map(|&x| x.floor() as i32).collect())
+        let integer = |(i, &value): (usize, &f64)| {
+            let whole = value.floor();
+            if whole >= i32::MIN as f64 && whole <= i32::MAX as f64 {
+                Ok(whole as i32)
+            } else {
+                Err(Error::IntegerRange { name: name.into(), level, number: i / column.size, value })
+            }
+        };
+        Values::Int(column.values.iter().enumerate().map(integer).collect::<Result<_, _>>()?)
     } else {
         Values::Float(column.values.iter().map(|&x| math::same_nan(x as f32)).collect())
     };

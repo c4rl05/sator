@@ -19,6 +19,8 @@ pub enum Error {
     UnsettableAttribute { name: String, level: Level, holds: Holds },
     /// A field sets an attribute that has another size.
     AttributeSize { name: String, level: Level, size: usize, found: usize },
+    /// A field sets an attribute that holds integers to a number that is not one, or is too large.
+    IntegerRange { name: String, level: Level, number: usize, value: f64 },
     /// The point attribute `P` with anything but 3 floats.
     InvalidPosition { size: usize, holds: Holds },
     /// A calculation with two fields that have different sizes.
@@ -100,6 +102,13 @@ impl fmt::Display for Error {
             Error::AttributeSize { name, level, size, found } => write!(
                 f,
                 "the {level} attribute {name} has size {size} and the field has size {found}: to replace it, remove it first"
+            ),
+            Error::IntegerRange { name, level, number, value } => write!(
+                f,
+                "the {level} attribute {name} holds integers, and the field gives {value} for {level} {number}: \
+                 it has to be from {} to {}",
+                i32::MIN,
+                i32::MAX
             ),
             Error::InvalidPosition { size, holds } => {
                 write!(f, "the point attribute P has to hold floats with size 3, and this holds {holds} with size {size}")
