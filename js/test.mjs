@@ -23,6 +23,7 @@ test('mistakes are reported', () => {
   for (const count of [undefined, 3, [1, 1], [1, 1, 1.5], [1, 1, -1], [1, 1, '1'], [1, 1, NaN], [1, , 1], [4096, 4096, 4096]]) {
     assert.throws(() => grid(count), RangeError)
   }
+  assert.throws(() => grid([5e9, 1, 1]), /has 5000000000 points, and it can have up to 22369621/)
   for (const spacing of [null, 1, [1, 1], [1, 1, '1'], [1, 1, NaN], [1, 1, 1e39]]) {
     assert.throws(() => grid([1, 1, 1], spacing), RangeError)
   }

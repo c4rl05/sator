@@ -130,7 +130,7 @@ Errors are part of the API. For an agent, they are often the only way to find ou
 
 A mistake is never corrected or ignored silently. An operation that cannot do what was asked returns an error, and does not do something similar instead.
 
-For example: *the attribute weight has size 1 and the field has size 3: to replace it, remove it first*.
+For example: *the point attribute weight has size 1 and the field has size 3: to replace it, remove it first*.
 
 ## Partitioned worlds
 

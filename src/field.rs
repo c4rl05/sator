@@ -1,4 +1,4 @@
-use crate::{Attribute, Error, Geometry, Level, Values, math};
+use crate::{Attribute, Error, Geometry, Holds, Level, Values, math};
 
 /// A description of a value, computed later for each element.
 ///
@@ -78,6 +78,24 @@ impl Unary {
 }
 
 impl Binary {
+    /// The name of the method that makes it.
+    fn name(self) -> &'static str {
+        match self {
+            Binary::Add => "add",
+            Binary::Subtract => "sub",
+            Binary::Multiply => "mul",
+            Binary::Divide => "div",
+            Binary::Modulo => "modulo",
+            Binary::Minimum => "min",
+            Binary::Maximum => "max",
+            Binary::Less => "less",
+            Binary::LessOrEqual => "less_or_equal",
+            Binary::Greater => "greater",
+            Binary::GreaterOrEqual => "greater_or_equal",
+            Binary::Equal => "equal",
+        }
+    }
+
     fn apply(self, a: f64, b: f64) -> f64 {
         let truth = |x: bool| if x { 1.0 } else { 0.0 };
         match self {
@@ -110,23 +128,21 @@ impl Column {
     }
 
     /// Repeats a single number to match a larger size.
-    fn widen(self, size: usize) -> Result<Self, Error> {
+    fn widen(self, size: usize) -> Self {
         if self.size == size {
-            return Ok(self);
+            return self;
         }
-        if self.size != 1 {
-            return Err(Error::SizeMismatch { left: self.size, right: size });
-        }
+        assert_eq!(self.size, 1, "only a single number can be repeated");
         let values = self.values.iter().flat_map(|&x| std::iter::repeat_n(x, size)).collect();
-        Ok(Self { size, values })
+        Self { size, values }
     }
 
-    fn matched(a: Self, b: Self) -> Result<(Self, Self), Error> {
+    fn matched(operation: &'static str, a: Self, b: Self) -> Result<(Self, Self), Error> {
         if a.size != b.size && a.size != 1 && b.size != 1 {
-            return Err(Error::SizeMismatch { left: a.size, right: b.size });
+            return Err(Error::SizeMismatch { operation, left: a.size, right: b.size });
         }
         let size = a.size.max(b.size);
-        Ok((a.widen(size)?, b.widen(size)?))
+        Ok((a.widen(size), b.widen(size)))
     }
 }
 
@@ -171,29 +187,35 @@ impl Field {
         Ok(match self {
             Field::Constant(numbers) => {
                 if numbers.is_empty() {
-                    return Err(Error::Invalid("a constant needs at least one number"));
+                    return Err(Error::EmptyField { field: "constant" });
                 }
                 let values = std::iter::repeat_n(numbers, count).flatten().copied().collect();
                 Column { size: numbers.len(), values }
             }
             Field::Attribute(name) => {
-                let missing = || Error::MissingAttribute { name: name.clone(), level };
+                let missing = || {
+                    let levels = [Level::Point, Level::Vertex, Level::Primitive, Level::Detail];
+                    let other_levels = levels.into_iter().filter(|&other| geometry.attribute(other, name).is_some());
+                    let available = geometry.attributes(level).map(|(name, _)| name.into());
+                    Error::MissingAttribute {
+                        name: name.clone(),
+                        level,
+                        other_levels: other_levels.collect(),
+                        available: available.collect(),
+                    }
+                };
                 let attribute = geometry.attribute(level, name).ok_or_else(missing)?;
-                let unsuitable = |reason| Error::UnsuitableAttribute { name: name.clone(), reason };
-                if attribute.is_array() {
-                    return Err(unsuitable("it holds arrays"));
-                }
-                let values = match attribute.values() {
-                    Values::Int(v) => v.iter().map(|&x| x as f64).collect(),
-                    Values::Float(v) => v.iter().map(|&x| x as f64).collect(),
-                    Values::String(_) => return Err(unsuitable("it holds text")),
+                let values = match (attribute.holds(), attribute.values()) {
+                    (Holds::Integers, Values::Int(v)) => v.iter().map(|&x| x as f64).collect(),
+                    (Holds::Floats, Values::Float(v)) => v.iter().map(|&x| x as f64).collect(),
+                    (holds, _) => return Err(Error::UnreadableAttribute { name: name.clone(), level, holds }),
                 };
                 Column { size: attribute.size(), values }
             }
             Field::Number => Column { size: 1, values: (0..count).map(|i| i as f64).collect() },
             Field::Random { size, seed } => {
                 if *size == 0 {
-                    return Err(Error::Invalid("a random field needs at least one number"));
+                    return Err(Error::EmptyField { field: "random" });
                 }
                 let ids = geometry.attribute(level, "id").filter(|id| id.size() == 1 && !id.is_array());
                 let ids = ids.and_then(Attribute::ints);
@@ -207,7 +229,7 @@ impl Field {
             Field::Noise { position, seed } => {
                 let position = evaluate(position)?;
                 if position.size > 3 {
-                    return Err(Error::SizeMismatch { left: position.size, right: 3 });
+                    return Err(Error::NoisePositionSize { size: position.size });
                 }
                 let values = position.values.chunks(position.size).map(|p| {
                     let mut at = [0.0; 3];
@@ -218,13 +240,17 @@ impl Field {
             }
             Field::Unary(operation, a) => evaluate(a)?.map(|x| operation.apply(x)),
             Field::Binary(operation, a, b) => {
-                let (mut a, b) = Column::matched(evaluate(a)?, evaluate(b)?)?;
+                let (mut a, b) = Column::matched(operation.name(), evaluate(a)?, evaluate(b)?)?;
                 a.values.iter_mut().zip(b.values).for_each(|(a, b)| *a = operation.apply(*a, b));
                 a
             }
             Field::Select(condition, yes, no) => {
-                let (mut yes, no) = Column::matched(evaluate(yes)?, evaluate(no)?)?;
-                let condition = evaluate(condition)?.widen(yes.size)?;
+                let (mut yes, no) = Column::matched("select", evaluate(yes)?, evaluate(no)?)?;
+                let condition = evaluate(condition)?;
+                if condition.size != 1 && condition.size != yes.size {
+                    return Err(Error::ConditionSize { size: condition.size, values: yes.size });
+                }
+                let condition = condition.widen(yes.size);
                 for ((yes, no), condition) in yes.values.iter_mut().zip(no.values).zip(condition.values) {
                     if condition == 0.0 {
                         *yes = no;
@@ -236,7 +262,7 @@ impl Field {
                 let parts = parts.iter().map(evaluate).collect::<Result<Vec<_>, _>>()?;
                 let size = parts.iter().map(|part| part.size).sum();
                 if size == 0 {
-                    return Err(Error::Invalid("a vector needs at least one part"));
+                    return Err(Error::EmptyField { field: "vector" });
                 }
                 let mut values = Vec::with_capacity(size * count);
                 for i in 0..count {
@@ -249,7 +275,7 @@ impl Field {
             Field::Component(a, index) => {
                 let a = evaluate(a)?;
                 if *index >= a.size {
-                    return Err(Error::Invalid("the field has fewer components"));
+                    return Err(Error::MissingComponent { index: *index, size: a.size });
                 }
                 Column { size: 1, values: a.values.iter().skip(*index).step_by(a.size).copied().collect() }
             }

@@ -11,6 +11,6 @@ pub mod math;
 pub mod operations;
 
 pub use attribute::{Attribute, Meaning, Values};
-pub use error::Error;
+pub use error::{Error, Holds};
 pub use field::Field;
 pub use geometry::{Geometry, Level, Primitive};

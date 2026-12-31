@@ -1,5 +1,5 @@
 use sator::operations::{delete, grid, set_attribute};
-use sator::{Attribute, Error, Field, Geometry, Level, Values, math};
+use sator::{Attribute, Error, Field, Geometry, Holds, Level, Values, math};
 
 #[path = "../examples/checksum.rs"]
 mod checksum;
@@ -131,9 +131,9 @@ fn setting_never_replaces_text_or_arrays() {
     let list = Attribute::arrays(1, &[2, 0], Values::Float(vec![1.0, 2.0])).unwrap();
     g.set_attribute(Level::Point, "name", text).unwrap();
     g.set_attribute(Level::Point, "list", list).unwrap();
-    for (name, reason) in [("name", "it holds text"), ("list", "it holds arrays")] {
+    for (name, holds) in [("name", Holds::Text), ("list", Holds::Arrays)] {
         let error = set_attribute(&g, Level::Point, name, &1.0.into()).unwrap_err();
-        assert_eq!(error, Error::UnsuitableAttribute { name: name.into(), reason });
+        assert_eq!(error, Error::UnsettableAttribute { name: name.into(), level: Level::Point, holds });
         g.remove_attribute(Level::Point, name);
         assert!(set_attribute(&g, Level::Point, name, &1.0.into()).is_ok());
     }
@@ -151,15 +151,14 @@ fn setting_never_changes_the_size() {
     assert_eq!((same.floats().unwrap(), same.default()), (&[3.0, 3.0][..], &half));
 
     let error = set_attribute(&g, Level::Point, "weight", &Field::position()).unwrap_err();
-    assert_eq!(error, Error::AttributeSize { name: "weight".into(), size: 1, found: 3 });
-    assert_eq!(error.to_string(), "the attribute weight has size 1 and the field has size 3: to replace it, remove it first");
+    assert_eq!(error, Error::AttributeSize { name: "weight".into(), level: Level::Point, size: 1, found: 3 });
     g.remove_attribute(Level::Point, "weight");
     let replaced = set_attribute(&g, Level::Point, "weight", &Field::position()).unwrap();
     assert_eq!(replaced.attribute(Level::Point, "weight").unwrap().size(), 3);
 
     // The position cannot be removed, so its error does not suggest it.
     let error = set_attribute(&g, Level::Point, "P", &1.0.into()).unwrap_err();
-    assert_eq!(error, Error::UnsuitableAttribute { name: "P".into(), reason: "a position is 3 floats" });
+    assert_eq!(error, Error::InvalidPosition { size: 1, holds: Holds::Floats });
 }
 
 #[test]
@@ -182,13 +181,51 @@ fn sine_and_cosine_are_accurate() {
 
 #[test]
 fn mistakes_are_reported() {
-    let g = two_triangles();
-    let set = |level, field: Field| set_attribute(&g, level, "out", &field).unwrap_err();
-    assert_eq!(set(Level::Primitive, Field::position()), Error::MissingAttribute { name: "P".into(), level: Level::Primitive });
-    assert_eq!(set(Level::Point, Field::position() + [1.0, 2.0]), Error::SizeMismatch { left: 3, right: 2 });
-    assert!(set_attribute(&g, Level::Point, "P", &1.0.into()).is_err());
-    assert!(delete(&g, Level::Detail, &1.0.into()).is_err());
-    assert!(two_triangles().add_primitive(&[9], true).is_err());
+    let mut g = two_triangles();
+    let text = |count| Attribute::new(1, Values::String(vec!["a".into(); count])).unwrap();
+    let floats = |size, count| Attribute::new(size, Values::Float(vec![0.0; count]));
+    g.set_attribute(Level::Point, "name", text(4)).unwrap();
+    g.set_attribute(Level::Point, "weight", floats(1, 4).unwrap()).unwrap();
+    let p = Field::position;
+    let set = |level, name, field: Field| set_attribute(&g, level, name, &field).unwrap_err();
+    let get = |field| set(Level::Point, "out", field);
+    let mut other = g.clone();
+    let errors = [
+        (get(Field::attribute("wieght")), "there is no point attribute named wieght: the point level has P, name, weight"),
+        (set(Level::Detail, "out", Field::attribute("a")), "there is no detail attribute named a: the detail level has no attributes"),
+        (set(Level::Primitive, "out", p()), "there is no primitive attribute named P: a field only reads the level where it is evaluated, and P is on: point"),
+        (get(Field::attribute("name")), "a field cannot read the point attribute name: it holds text, and fields are plain numbers"),
+        (set(Level::Point, "name", 1.0.into()), "a field cannot set the point attribute name: it holds text, and fields are plain numbers. To replace it, remove it first"),
+        (set(Level::Point, "weight", p()), "the point attribute weight has size 1 and the field has size 3: to replace it, remove it first"),
+        (set(Level::Point, "P", 1.0.into()), "the point attribute P has to hold floats with size 3, and this holds floats with size 1"),
+        (get(p() + [1.0, 2.0]), "add cannot combine a field of size 3 with one of size 2: the sizes have to be equal, or one of them 1"),
+        (get(Field::Number.select(p(), [1.0, 2.0])), "select cannot combine a field of size 3 with one of size 2: the sizes have to be equal, or one of them 1"),
+        (get(p().select(1.0, 2.0)), "the condition of a select has size 3: it has to be 1, because the values have size 1"),
+        (get(Field::from([1.0, 2.0]).select(p(), 0.0)), "the condition of a select has size 2: it has to be 1, or 3 like the values"),
+        (get(Field::noise([0.0; 4], 1)), "the position of a noise has size 4: it has to be 1, 2 or 3"),
+        (get(Field::random(0, 1)), "a random field needs at least one number"),
+        (get(p().component(3)), "there is no component 3: the field has size 3, and components count from 0"),
+        (delete(&g, Level::Point, &p()).unwrap_err(), "the field that selects what to delete has size 3: it has to be 1, such as one component or the length"),
+        (delete(&g, Level::Detail, &0.0.into()).unwrap_err(), "delete does not work on the detail level: it has to be point or primitive"),
+        (other.add_primitive(&[9], true).unwrap_err(), "there is no point 9: the point level has 4 elements, counting from 0"),
+        (other.set_attribute(Level::Point, "name", text(3)).unwrap_err(), "name is for 3 elements, and the point level has 4"),
+        (other.set_group(Level::Detail, "all", vec![true]).unwrap_err(), "the group all cannot be on the detail level: it has to be point, vertex or primitive"),
+        (floats(0, 0).unwrap_err(), "an attribute cannot have size 0: it has to be at least 1"),
+        (floats(3, 7).unwrap_err(), "7 values do not divide into elements of size 3: the number has to be a multiple of 3"),
+        (Attribute::arrays(2, &[1, 2], Values::Int(vec![0; 4])).unwrap_err(), "the lengths of the arrays add up to 6 values, and there are 4"),
+        (text(1).with_default(Values::Int(vec![0])).unwrap_err(), "the default holds integers and the attribute holds text: they have to be the same"),
+        (floats(3, 3).unwrap().with_default(Values::Float(vec![0.0])).unwrap_err(), "the default has size 1 and the attribute has size 3: they have to be the same"),
+    ];
+    for (error, message) in errors {
+        assert_eq!(error.to_string(), message);
+    }
+    let missing = Error::MissingAttribute {
+        name: "P".into(),
+        level: Level::Primitive,
+        other_levels: vec![Level::Point],
+        available: vec![],
+    };
+    assert_eq!(set(Level::Primitive, "out", p()), missing);
 }
 
 /// The same number as the WebAssembly build. See `scripts/determinism.mjs`.

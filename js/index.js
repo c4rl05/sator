@@ -11,10 +11,10 @@ function triple(value, name, valid) {
 
 /** A box of points centered on the origin, as X Y Z for each point. X changes fastest, then Y, then Z. */
 export function grid(count, spacing = [1, 1, 1]) {
-  triple(count, 'count', n => Number.isInteger(n) && n >= 0 && n <= 0xFFFFFFFF)
+  triple(count, 'count', n => Number.isInteger(n) && n >= 0)
   triple(spacing, 'spacing', n => typeof n === 'number' && Number.isFinite(Math.fround(n)))
   const points = count[0] * count[1] * count[2]
-  if (points > MAX_POINTS) throw new RangeError(`a grid can have up to ${MAX_POINTS} points`)
+  if (points > MAX_POINTS) throw new RangeError(`the grid has ${points} points, and it can have up to ${MAX_POINTS}`)
   if (points === 0) return new Float32Array()
   const geometry = wasm.grid(...count, ...spacing)
   // A copy, because the memory is released and can move.

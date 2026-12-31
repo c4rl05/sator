@@ -1,4 +1,4 @@
-use crate::{Attribute, Error, Meaning, Values};
+use crate::{Attribute, Error, Holds, Meaning, Values};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
@@ -81,7 +81,7 @@ impl Geometry {
     /// get the default of each attribute.
     pub fn add_primitive(&mut self, points: &[u32], closed: bool) -> Result<usize, Error> {
         if let Some(&point) = points.iter().find(|&&point| point as usize >= self.point_count) {
-            return Err(Error::OutOfRange { level: Level::Point, number: point as usize });
+            return Err(Error::OutOfRange { level: Level::Point, number: point as usize, count: self.point_count });
         }
         let first_vertex = self.vertices.len() as u32;
         Arc::make_mut(&mut self.vertices).extend_from_slice(points);
@@ -140,11 +140,11 @@ impl Geometry {
     pub fn set_attribute(&mut self, level: Level, name: &str, attribute: Attribute) -> Result<(), Error> {
         let expected = self.count(level);
         if attribute.count() != expected {
-            return Err(Error::WrongCount { expected, found: attribute.count() });
+            return Err(Error::WrongCount { name: name.into(), level, expected, found: attribute.count() });
         }
-        let is_position = attribute.size() == 3 && attribute.floats().is_some() && !attribute.is_array();
-        if level == Level::Point && name == "P" && !is_position {
-            return Err(Error::UnsuitableAttribute { name: "P".into(), reason: "a position is 3 floats" });
+        let (size, holds) = (attribute.size(), attribute.holds());
+        if level == Level::Point && name == "P" && (size, holds) != (3, Holds::Floats) {
+            return Err(Error::InvalidPosition { size, holds });
         }
         self.attributes[level as usize].insert(name.into(), attribute);
         Ok(())
@@ -165,9 +165,9 @@ impl Geometry {
 
     pub fn set_group(&mut self, level: Level, name: &str, members: Vec<bool>) -> Result<(), Error> {
         let expected = self.count(level);
-        let groups = self.groups.get_mut(level as usize).ok_or(Error::Invalid("the detail has no groups"))?;
+        let groups = self.groups.get_mut(level as usize).ok_or_else(|| Error::DetailGroup { name: name.into() })?;
         if members.len() != expected {
-            return Err(Error::WrongCount { expected, found: members.len() });
+            return Err(Error::WrongCount { name: name.into(), level, expected, found: members.len() });
         }
         groups.insert(name.into(), Arc::new(members));
         Ok(())
@@ -183,7 +183,7 @@ impl Geometry {
         for [a, b] in edges {
             let highest = a.max(b);
             if highest as usize >= self.point_count {
-                return Err(Error::OutOfRange { level: Level::Point, number: highest as usize });
+                return Err(Error::OutOfRange { level: Level::Point, number: highest as usize, count: self.point_count });
             }
             group.insert([a.min(b), highest]);
         }

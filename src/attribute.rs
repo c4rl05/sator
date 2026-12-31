@@ -1,4 +1,4 @@
-use crate::Error;
+use crate::{Error, Holds};
 use std::sync::Arc;
 
 /// Plain values, all of one type.
@@ -22,8 +22,12 @@ impl Values {
         self.len() == 0
     }
 
-    fn same_type(&self, other: &Values) -> bool {
-        std::mem::discriminant(self) == std::mem::discriminant(other)
+    fn holds(&self) -> Holds {
+        match self {
+            Values::Int(_) => Holds::Integers,
+            Values::Float(_) => Holds::Floats,
+            Values::String(_) => Holds::Text,
+        }
     }
 
     fn empty_like(&self) -> Values {
@@ -71,8 +75,11 @@ pub struct Attribute {
 impl Attribute {
     /// `size` numbers for each element, such as 3 for a position.
     pub fn new(size: usize, values: Values) -> Result<Self, Error> {
-        if size == 0 || !values.len().is_multiple_of(size) {
-            return Err(Error::WrongCount { expected: size, found: values.len() });
+        if size == 0 {
+            return Err(Error::ZeroSize);
+        }
+        if !values.len().is_multiple_of(size) {
+            return Err(Error::IncompleteValues { size, found: values.len() });
         }
         let default = match &values {
             Values::Int(_) => Values::Int(vec![0; size]),
@@ -92,7 +99,7 @@ impl Attribute {
             offsets.push(end);
         }
         if end as usize * size != attribute.values.len() {
-            return Err(Error::WrongCount { expected: end as usize * size, found: attribute.values.len() });
+            return Err(Error::ArrayLengths { expected: end as usize * size, found: attribute.values.len() });
         }
         attribute.default = attribute.default.empty_like();
         attribute.offsets = Some(Arc::new(offsets));
@@ -106,12 +113,16 @@ impl Attribute {
 
     /// The value for new elements. For arrays it can have any number of entries.
     pub fn with_default(mut self, default: Values) -> Result<Self, Error> {
-        if !default.same_type(&self.values) {
-            return Err(Error::Invalid("the default has another type than the values"));
+        let (expected, found) = (self.values.holds(), default.holds());
+        if expected != found {
+            return Err(Error::DefaultType { expected, found });
         }
-        let fits = if self.is_array() { default.len().is_multiple_of(self.size) } else { default.len() == self.size };
-        if !fits {
-            return Err(Error::WrongCount { expected: self.size, found: default.len() });
+        let (size, found) = (self.size, default.len());
+        if self.is_array() && !found.is_multiple_of(size) {
+            return Err(Error::IncompleteValues { size, found });
+        }
+        if !self.is_array() && found != size {
+            return Err(Error::DefaultSize { size, found });
         }
         self.default = default;
         Ok(self)
@@ -153,6 +164,10 @@ impl Attribute {
             Values::String(v) => Some(v),
             _ => None,
         }
+    }
+
+    pub fn holds(&self) -> Holds {
+        if self.is_array() { Holds::Arrays } else { self.values.holds() }
     }
 
     pub fn is_array(&self) -> bool {

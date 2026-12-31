@@ -1,6 +1,6 @@
 //! Operations take geometry and return new geometry. Their inputs never change.
 
-use crate::{Attribute, Error, Field, Geometry, Level, Meaning, Values, math};
+use crate::{Attribute, Error, Field, Geometry, Holds, Level, Meaning, Values, math};
 
 /// A box of points centered on the origin. X changes fastest, then Y, then Z.
 pub fn grid(count: [u32; 3], spacing: [f32; 3]) -> Geometry {
@@ -23,19 +23,18 @@ pub fn grid(count: [u32; 3], spacing: [f32; 3]) -> Geometry {
 /// Deleting a point removes it from its primitives. Deleting a primitive also deletes the
 /// points that only it used.
 pub fn delete(geometry: &Geometry, level: Level, selection: &Field) -> Result<Geometry, Error> {
+    if !matches!(level, Level::Point | Level::Primitive) {
+        return Err(Error::CannotDelete { level });
+    }
     let selection = selection.evaluate(geometry, level)?;
     if selection.size != 1 {
-        return Err(Error::SizeMismatch { left: selection.size, right: 1 });
+        return Err(Error::SelectionSize { size: selection.size });
     }
     let delete: Vec<bool> = selection.values.iter().map(|&x| x != 0.0).collect();
     if !delete.contains(&true) {
         return Ok(geometry.clone());
     }
-    match level {
-        Level::Point => Ok(geometry.without_points(&delete)),
-        Level::Primitive => Ok(geometry.without_primitives(&delete)),
-        _ => Err(Error::Invalid("only points and primitives can be deleted")),
-    }
+    Ok(if level == Level::Point { geometry.without_points(&delete) } else { geometry.without_primitives(&delete) })
 }
 
 /// Sets an attribute from a field, creating it if needed.
@@ -49,19 +48,16 @@ pub fn set_attribute(geometry: &Geometry, level: Level, name: &str, value: &Fiel
     let column = value.evaluate(geometry, level)?;
     let existing = geometry.attribute(level, name);
     if let Some(existing) = existing {
-        let unsuitable = |reason| Err(Error::UnsuitableAttribute { name: name.into(), reason });
-        if existing.is_array() {
-            return unsuitable("it holds arrays");
-        }
-        if existing.strings().is_some() {
-            return unsuitable("it holds text");
+        let holds = existing.holds();
+        if matches!(holds, Holds::Text | Holds::Arrays) {
+            return Err(Error::UnsettableAttribute { name: name.into(), level, holds });
         }
         if existing.size() != column.size {
             // The position cannot be removed, so that is not the advice to give.
             if level == Level::Point && name == "P" {
-                return unsuitable("a position is 3 floats");
+                return Err(Error::InvalidPosition { size: column.size, holds: Holds::Floats });
             }
-            return Err(Error::AttributeSize { name: name.into(), size: existing.size(), found: column.size });
+            return Err(Error::AttributeSize { name: name.into(), level, size: existing.size(), found: column.size });
         }
     }
     let whole = existing.map_or(name == "id", |attribute| attribute.ints().is_some());

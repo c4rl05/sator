@@ -1,36 +1,157 @@
 use crate::Level;
 use std::fmt;
 
+/// What went wrong, and how to fix it when there is a clear way.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Error {
-    /// The attribute does not exist on the level where it was read.
-    MissingAttribute { name: String, level: Level },
-    /// The attribute exists, but cannot be used here, such as a string in a calculation.
-    UnsuitableAttribute { name: String, reason: &'static str },
-    /// The attribute exists with another size than the field that would set it.
-    AttributeSize { name: String, size: usize, found: usize },
-    /// Two values that cannot be combined, such as 2 numbers with 3.
-    SizeMismatch { left: usize, right: usize },
-    /// Data with the wrong number of values for its level.
-    WrongCount { expected: usize, found: usize },
+    /// A field reads an attribute that its level does not have.
+    MissingAttribute {
+        name: String,
+        level: Level,
+        /// The levels that do have an attribute with that name.
+        other_levels: Vec<Level>,
+        /// The attributes that the level has.
+        available: Vec<String>,
+    },
+    /// A field reads an attribute that does not hold plain numbers.
+    UnreadableAttribute { name: String, level: Level, holds: Holds },
+    /// A field sets an attribute that does not hold plain numbers.
+    UnsettableAttribute { name: String, level: Level, holds: Holds },
+    /// A field sets an attribute that has another size.
+    AttributeSize { name: String, level: Level, size: usize, found: usize },
+    /// The point attribute `P` with anything but 3 floats.
+    InvalidPosition { size: usize, holds: Holds },
+    /// A calculation with two fields that have different sizes.
+    SizeMismatch { operation: &'static str, left: usize, right: usize },
+    /// The condition of a select, with a size that does not match the values.
+    ConditionSize { size: usize, values: usize },
+    /// The position of a noise, with more than 3 numbers.
+    NoisePositionSize { size: usize },
+    /// The field that selects what to delete, with more than one number.
+    SelectionSize { size: usize },
+    /// A constant, random or vector field without numbers.
+    EmptyField { field: &'static str },
+    /// A component beyond the size of a field.
+    MissingComponent { index: usize, size: usize },
+    /// An operation that deletes on a level where that is not possible.
+    CannotDelete { level: Level },
+    /// An attribute or group that does not match the number of elements.
+    WrongCount { name: String, level: Level, expected: usize, found: usize },
     /// A reference to an element that does not exist.
-    OutOfRange { level: Level, number: usize },
-    /// A request that makes no sense, such as deleting the detail.
-    Invalid(&'static str),
+    OutOfRange { level: Level, number: usize, count: usize },
+    /// A group on the detail.
+    DetailGroup { name: String },
+    /// An attribute with size 0.
+    ZeroSize,
+    /// Values that do not divide into whole elements.
+    IncompleteValues { size: usize, found: usize },
+    /// Arrays with lengths that do not add up to the number of values.
+    ArrayLengths { expected: usize, found: usize },
+    /// A default with another type than the attribute.
+    DefaultType { expected: Holds, found: Holds },
+    /// A default with another size than the attribute.
+    DefaultSize { size: usize, found: usize },
+}
+
+/// What the values of an attribute are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holds {
+    Integers,
+    Floats,
+    Text,
+    /// Arrays of any of the others.
+    Arrays,
+}
+
+impl fmt::Display for Holds {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Holds::Integers => "integers",
+            Holds::Floats => "floats",
+            Holds::Text => "text",
+            Holds::Arrays => "arrays",
+        })
+    }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::MissingAttribute { name, level } => write!(f, "there is no {level} attribute named {name}"),
-            Error::UnsuitableAttribute { name, reason } => write!(f, "the attribute {name} cannot be used: {reason}"),
-            Error::AttributeSize { name, size, found } => {
-                write!(f, "the attribute {name} has size {size} and the field has size {found}: to replace it, remove it first")
+            Error::MissingAttribute { name, level, other_levels, available } => {
+                write!(f, "there is no {level} attribute named {name}: ")?;
+                if !other_levels.is_empty() {
+                    let levels: Vec<String> = other_levels.iter().map(Level::to_string).collect();
+                    let levels = levels.join(", ");
+                    write!(f, "a field only reads the level where it is evaluated, and {name} is on: {levels}")
+                } else if available.is_empty() {
+                    write!(f, "the {level} level has no attributes")
+                } else {
+                    write!(f, "the {level} level has {}", available.join(", "))
+                }
             }
-            Error::SizeMismatch { left, right } => write!(f, "cannot combine {left} values with {right}"),
-            Error::WrongCount { expected, found } => write!(f, "expected {expected} values and found {found}"),
-            Error::OutOfRange { level, number } => write!(f, "there is no {level} {number}"),
-            Error::Invalid(reason) => f.write_str(reason),
+            Error::UnreadableAttribute { name, level, holds } => {
+                write!(f, "a field cannot read the {level} attribute {name}: it holds {holds}, and fields are plain numbers")
+            }
+            Error::UnsettableAttribute { name, level, holds } => write!(
+                f,
+                "a field cannot set the {level} attribute {name}: it holds {holds}, and fields are plain numbers. \
+                 To replace it, remove it first"
+            ),
+            Error::AttributeSize { name, level, size, found } => write!(
+                f,
+                "the {level} attribute {name} has size {size} and the field has size {found}: to replace it, remove it first"
+            ),
+            Error::InvalidPosition { size, holds } => {
+                write!(f, "the point attribute P has to hold floats with size 3, and this holds {holds} with size {size}")
+            }
+            Error::SizeMismatch { operation, left, right } => write!(
+                f,
+                "{operation} cannot combine a field of size {left} with one of size {right}: \
+                 the sizes have to be equal, or one of them 1"
+            ),
+            Error::ConditionSize { size, values: 1 } => {
+                write!(f, "the condition of a select has size {size}: it has to be 1, because the values have size 1")
+            }
+            Error::ConditionSize { size, values } => {
+                write!(f, "the condition of a select has size {size}: it has to be 1, or {values} like the values")
+            }
+            Error::NoisePositionSize { size } => {
+                write!(f, "the position of a noise has size {size}: it has to be 1, 2 or 3")
+            }
+            Error::SelectionSize { size } => write!(
+                f,
+                "the field that selects what to delete has size {size}: it has to be 1, such as one component or the length"
+            ),
+            Error::EmptyField { field } => write!(f, "a {field} field needs at least one number"),
+            Error::MissingComponent { index, size } => {
+                write!(f, "there is no component {index}: the field has size {size}, and components count from 0")
+            }
+            Error::CannotDelete { level } => {
+                write!(f, "delete does not work on the {level} level: it has to be point or primitive")
+            }
+            Error::WrongCount { name, level, expected, found } => {
+                write!(f, "{name} is for {found} elements, and the {level} level has {expected}")
+            }
+            Error::OutOfRange { level, number, count } => {
+                write!(f, "there is no {level} {number}: the {level} level has {count} elements, counting from 0")
+            }
+            Error::DetailGroup { name } => write!(
+                f,
+                "the group {name} cannot be on the detail level: it has to be point, vertex or primitive"
+            ),
+            Error::ZeroSize => f.write_str("an attribute cannot have size 0: it has to be at least 1"),
+            Error::IncompleteValues { size, found } => {
+                write!(f, "{found} values do not divide into elements of size {size}: the number has to be a multiple of {size}")
+            }
+            Error::ArrayLengths { expected, found } => {
+                write!(f, "the lengths of the arrays add up to {expected} values, and there are {found}")
+            }
+            Error::DefaultType { expected, found } => {
+                write!(f, "the default holds {found} and the attribute holds {expected}: they have to be the same")
+            }
+            Error::DefaultSize { size, found } => {
+                write!(f, "the default has size {found} and the attribute has size {size}: they have to be the same")
+            }
         }
     }
 }
