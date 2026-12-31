@@ -1,0 +1,9 @@
+[package]
+name = "sator"
+version = "0.1.0"
+edition = "2024"
+description = "Deterministic procedural content generation"
+
+[[example]]
+name = "checksum"
+crate-type = ["cdylib"]

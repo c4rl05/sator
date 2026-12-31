@@ -1,0 +1,107 @@
+//! Functions that give the same bits on every platform.
+//!
+//! Addition, multiplication, division, square root and rounding are exact by the IEEE
+//! standard. Sine and its family are not, so they are implemented here.
+
+const HALF_PI_HIGH: f64 = 1.570_796_326_734_125_6;
+const HALF_PI_LOW: f64 = 6.077_100_506_506_192e-11;
+
+/// Splits an angle into quarter turns and a remainder of at most an eighth of a turn.
+fn reduce(x: f64) -> (i64, f64) {
+    let quarter = (x * std::f64::consts::FRAC_2_PI + 0.5).floor();
+    ((quarter as i64).rem_euclid(4), (x - quarter * HALF_PI_HIGH) - quarter * HALF_PI_LOW)
+}
+
+fn sin_near_zero(x: f64) -> f64 {
+    let z = x * x;
+    let tail = 8.333_333_333_322_49e-3
+        + z * (-1.984_126_982_985_795e-4
+            + z * (2.755_731_370_707_006_8e-6 + z * (-2.505_076_025_340_686_3e-8 + z * 1.589_690_995_211_55e-10)));
+    x + x * z * (-1.666_666_666_666_663_2e-1 + z * tail)
+}
+
+fn cos_near_zero(x: f64) -> f64 {
+    let z = x * x;
+    let tail = 4.166_666_666_666_66e-2
+        + z * (-1.388_888_888_887_411e-3
+            + z * (2.480_158_728_947_673e-5
+                + z * (-2.755_731_435_139_066_3e-7 + z * (2.087_572_321_298_175e-9 + z * -1.135_964_755_778_819_5e-11))));
+    1.0 - 0.5 * z + z * z * tail
+}
+
+/// Sine of an angle in radians.
+pub fn sin(x: f64) -> f64 {
+    let (quarter, r) = reduce(x);
+    match quarter {
+        0 => sin_near_zero(r),
+        1 => cos_near_zero(r),
+        2 => -sin_near_zero(r),
+        _ => -cos_near_zero(r),
+    }
+}
+
+/// Cosine of an angle in radians.
+pub fn cos(x: f64) -> f64 {
+    let (quarter, r) = reduce(x);
+    match quarter {
+        0 => cos_near_zero(r),
+        1 => -sin_near_zero(r),
+        2 => -cos_near_zero(r),
+        _ => sin_near_zero(r),
+    }
+}
+
+/// Tangent of an angle in radians.
+pub fn tan(x: f64) -> f64 {
+    sin(x) / cos(x)
+}
+
+/// Mixes the bits of some whole numbers into one that looks random.
+pub(crate) fn hash(values: &[u32]) -> u32 {
+    let mut h = 0x9E37_79B9u32;
+    for &value in values {
+        h ^= value;
+        h = (h ^ (h >> 16)).wrapping_mul(0x85EB_CA6B);
+        h = (h ^ (h >> 13)).wrapping_mul(0xC2B2_AE35);
+        h ^= h >> 16;
+    }
+    h
+}
+
+/// A number from 0 up to, and not including, 1.
+pub(crate) fn unit(hash: u32) -> f64 {
+    hash as f64 / 4_294_967_296.0
+}
+
+/// Gradient noise, from about -1 to 1. It is 0 at whole coordinates.
+pub(crate) fn noise(p: [f64; 3], seed: u32) -> f64 {
+    let cell = p.map(f64::floor);
+    let f = [p[0] - cell[0], p[1] - cell[1], p[2] - cell[2]];
+    // Wraps around for coordinates beyond the 32-bit range.
+    let c = cell.map(|x| x.rem_euclid(4_294_967_296.0) as u32);
+    let fade = f.map(|t| t * t * t * (t * (t * 6.0 - 15.0) + 10.0));
+    let corner = |x: u32, y: u32, z: u32| {
+        let h = hash(&[seed, c[0].wrapping_add(x), c[1].wrapping_add(y), c[2].wrapping_add(z)]);
+        let (x, y, z) = (f[0] - x as f64, f[1] - y as f64, f[2] - z as f64);
+        // The twelve directions towards the edges of a cube, four of them twice.
+        let h = h & 15;
+        let a = if h < 8 { x } else { y };
+        let b = if h < 4 {
+            y
+        } else if h == 12 || h == 14 {
+            x
+        } else {
+            z
+        };
+        (if h & 1 == 0 { a } else { -a }) + (if h & 2 == 0 { b } else { -b })
+    };
+    let mix = |a: f64, b: f64, t: f64| a + (b - a) * t;
+    let plane = |z: u32| {
+        mix(
+            mix(corner(0, 0, z), corner(1, 0, z), fade[0]),
+            mix(corner(0, 1, z), corner(1, 1, z), fade[0]),
+            fade[1],
+        )
+    };
+    mix(plane(0), plane(1), fade[2])
+}

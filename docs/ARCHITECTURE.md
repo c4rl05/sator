@@ -1,6 +1,6 @@
 # Sator architecture
 
-Initial draft, 30 December 2026. Nothing here has been built.
+The first version is built. See [First version](#first-version) for what it covers.
 
 ## What Sator is
 

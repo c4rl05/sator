@@ -1,0 +1,203 @@
+use crate::Error;
+use std::sync::Arc;
+
+/// Plain values, all of one type.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Values {
+    Int(Vec<i32>),
+    Float(Vec<f32>),
+    String(Vec<String>),
+}
+
+impl Values {
+    pub fn len(&self) -> usize {
+        match self {
+            Values::Int(v) => v.len(),
+            Values::Float(v) => v.len(),
+            Values::String(v) => v.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn same_type(&self, other: &Values) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+
+    fn empty_like(&self) -> Values {
+        match self {
+            Values::Int(_) => Values::Int(Vec::new()),
+            Values::Float(_) => Values::Float(Vec::new()),
+            Values::String(_) => Values::String(Vec::new()),
+        }
+    }
+
+    fn extend(&mut self, other: &Values, range: std::ops::Range<usize>) {
+        match (self, other) {
+            (Values::Int(a), Values::Int(b)) => a.extend_from_slice(&b[range]),
+            (Values::Float(a), Values::Float(b)) => a.extend_from_slice(&b[range]),
+            (Values::String(a), Values::String(b)) => a.extend_from_slice(&b[range]),
+            _ => unreachable!("values of different types"),
+        }
+    }
+}
+
+/// What the values stand for, which decides how a transform affects them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Meaning {
+    #[default]
+    None,
+    Position,
+    Vector,
+    Normal,
+    Color,
+    Quaternion,
+    TextureCoordinate,
+}
+
+/// A named value for every element of one level. The name and level are kept by the geometry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attribute {
+    size: usize,
+    meaning: Meaning,
+    default: Values,
+    values: Arc<Values>,
+    /// Only for arrays: where each element's entries start, in entries, plus the end.
+    offsets: Option<Arc<Vec<u32>>>,
+}
+
+impl Attribute {
+    /// `size` numbers for each element, such as 3 for a position.
+    pub fn new(size: usize, values: Values) -> Result<Self, Error> {
+        if size == 0 || !values.len().is_multiple_of(size) {
+            return Err(Error::WrongCount { expected: size, found: values.len() });
+        }
+        let default = match &values {
+            Values::Int(_) => Values::Int(vec![0; size]),
+            Values::Float(_) => Values::Float(vec![0.0; size]),
+            Values::String(_) => Values::String(vec![String::new(); size]),
+        };
+        Ok(Self { size, meaning: Meaning::None, default, values: Arc::new(values), offsets: None })
+    }
+
+    /// An array of any length for each element. `lengths` counts entries of `size` numbers.
+    pub fn arrays(size: usize, lengths: &[u32], values: Values) -> Result<Self, Error> {
+        let mut attribute = Self::new(size, values)?;
+        let mut offsets = vec![0];
+        let mut end = 0;
+        for length in lengths {
+            end += length;
+            offsets.push(end);
+        }
+        if end as usize * size != attribute.values.len() {
+            return Err(Error::WrongCount { expected: end as usize * size, found: attribute.values.len() });
+        }
+        attribute.default = attribute.default.empty_like();
+        attribute.offsets = Some(Arc::new(offsets));
+        Ok(attribute)
+    }
+
+    pub fn with_meaning(mut self, meaning: Meaning) -> Self {
+        self.meaning = meaning;
+        self
+    }
+
+    /// The value for new elements. For arrays it can have any number of entries.
+    pub fn with_default(mut self, default: Values) -> Result<Self, Error> {
+        if !default.same_type(&self.values) {
+            return Err(Error::Invalid("the default has another type than the values"));
+        }
+        let fits = if self.is_array() { default.len().is_multiple_of(self.size) } else { default.len() == self.size };
+        if !fits {
+            return Err(Error::WrongCount { expected: self.size, found: default.len() });
+        }
+        self.default = default;
+        Ok(self)
+    }
+
+    pub fn size(&self) -> usize {
+        self.size
+    }
+
+    pub fn meaning(&self) -> Meaning {
+        self.meaning
+    }
+
+    pub fn default(&self) -> &Values {
+        &self.default
+    }
+
+    /// Every value, one element after another.
+    pub fn values(&self) -> &Values {
+        &self.values
+    }
+
+    pub fn floats(&self) -> Option<&[f32]> {
+        match &*self.values {
+            Values::Float(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn ints(&self) -> Option<&[i32]> {
+        match &*self.values {
+            Values::Int(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn strings(&self) -> Option<&[String]> {
+        match &*self.values {
+            Values::String(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn is_array(&self) -> bool {
+        self.offsets.is_some()
+    }
+
+    /// How many elements it has values for.
+    pub fn count(&self) -> usize {
+        match &self.offsets {
+            Some(offsets) => offsets.len() - 1,
+            None => self.values.len() / self.size,
+        }
+    }
+
+    /// Where the values of one element are in `values`.
+    pub fn range(&self, element: usize) -> std::ops::Range<usize> {
+        match &self.offsets {
+            Some(offsets) => offsets[element] as usize * self.size..offsets[element + 1] as usize * self.size,
+            None => element * self.size..(element + 1) * self.size,
+        }
+    }
+
+    /// The same attribute for only some of the elements, in the order given.
+    pub(crate) fn keep(&self, elements: &[u32]) -> Self {
+        let mut values = self.values.empty_like();
+        let mut offsets = self.offsets.as_ref().map(|_| vec![0u32]);
+        for &element in elements {
+            values.extend(&self.values, self.range(element as usize));
+            if let Some(offsets) = &mut offsets {
+                offsets.push((values.len() / self.size) as u32);
+            }
+        }
+        Self { values: Arc::new(values), offsets: offsets.map(Arc::new), ..self.clone() }
+    }
+
+    /// The same attribute with new elements at the end, which get the default.
+    pub(crate) fn extended(&self, added: usize) -> Self {
+        let mut values = (*self.values).clone();
+        let mut offsets = self.offsets.as_deref().cloned();
+        for _ in 0..added {
+            values.extend(&self.default, 0..self.default.len());
+            if let Some(offsets) = &mut offsets {
+                offsets.push((values.len() / self.size) as u32);
+            }
+        }
+        Self { values: Arc::new(values), offsets: offsets.map(Arc::new), ..self.clone() }
+    }
+}
