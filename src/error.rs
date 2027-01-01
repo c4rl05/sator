@@ -99,6 +99,16 @@ pub enum Error {
     InvalidChance { from: String, at: [f32; 3] },
     /// The chance of a rule, with more than one number.
     ChanceSize { from: String, size: usize },
+    /// An attribute that a new piece cannot take from the one it joins.
+    CannotInherit { name: String },
+    /// The distance or slack of what hangs, when it is not a range from 0 up.
+    InvalidRange { name: &'static str, low: f64, high: f64 },
+    /// The radius of what hangs, when it is not a number above 0.
+    InvalidRadius { value: f64 },
+    /// A number of straight parts that does not make a line.
+    InvalidSegments { value: u32, most: u32 },
+    /// Lines that need too many checks to see if they are within a field.
+    TooManyLineChecks { checks: f64, most: u32 },
     /// A distance between checks that is not a number above 0.
     InvalidStep { value: f64 },
     /// A solid or clearance that needs too many checks to see if it is within a field.
@@ -138,7 +148,7 @@ impl fmt::Display for Error {
                 if !other_levels.is_empty() {
                     let levels: Vec<String> = other_levels.iter().map(Level::to_string).collect();
                     let levels = levels.join(", ");
-                    write!(f, "a field only reads the level where it is evaluated, and {name} is on: {levels}")
+                    write!(f, "only the {level} level is read here, and {name} is on: {levels}")
                 } else if available.is_empty() {
                     write!(f, "the {level} level has no attributes")
                 } else {
@@ -272,7 +282,7 @@ impl fmt::Display for Error {
             }
             Error::TooManyPlaces { socket, places, most } => write!(
                 f,
-                "the rule for {socket} makes {places} places along a rail: it can have up to {most}, \
+                "{socket} gets {places} places along a rail: it can have up to {most}, \
                  with a larger distance or a smaller number"
             ),
             Error::DuplicatePiece { name } => {
@@ -301,12 +311,26 @@ impl fmt::Display for Error {
                 write!(f, "the place for the piece {piece} has the weight {value}: it has to be finite, and 0 or more")
             }
             Error::InvalidChance { from, at } => {
-                write!(f, "the chance of the rule for {from} is NaN at {at:?}: it has to be a number, usually from 0 to 1")
+                write!(f, "the chance for {from} is NaN at {at:?}: it has to be a number, usually from 0 to 1")
             }
             Error::ChanceSize { from, size } => write!(
                 f,
-                "the chance of the rule for {from} has size {size}: it has to be 1, such as one component or the length"
+                "the chance for {from} has size {size}: it has to be 1, such as one component or the length"
             ),
+            Error::CannotInherit { name } => {
+                write!(f, "a new piece cannot inherit {name}: each piece has its own P, orient, name and id")
+            }
+            Error::InvalidRange { name, low, high } => write!(
+                f,
+                "the {name} goes from {low} to {high}: both have to be finite and 0 or more, with the lower one first"
+            ),
+            Error::InvalidRadius { value } => write!(f, "the radius is {value}: it has to be a number above 0"),
+            Error::InvalidSegments { value, most } => {
+                write!(f, "a line cannot have {value} segments: it has to be from 2 to {most}")
+            }
+            Error::TooManyLineChecks { checks, most } => {
+                write!(f, "the longest line needs {checks} checks: it can need up to {most}, with a larger step")
+            }
             Error::InvalidStep { value } => {
                 write!(f, "the step is {value}: it has to be a number above 0, such as the width of the thinnest thing to avoid")
             }

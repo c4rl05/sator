@@ -7,6 +7,9 @@ use crate::space::{Pose, V3, add, cross, dot, names, orients, places, scale, sub
 use crate::{Attribute, Error, Field, Geometry, Level, Meaning, Values, math};
 use std::collections::BTreeSet;
 
+mod hang;
+pub use hang::{Hanging, hang};
+
 /// Boxes closer than this only touch, which is allowed.
 const TOUCH: f64 = 1e-4;
 
@@ -110,6 +113,9 @@ pub struct Growth {
     /// A smaller one is slower. Something to avoid that is thinner than this can be missed, and a
     /// corner or a round shape can be cut by a part of it.
     pub step: f64,
+    /// The names of point attributes that a new piece takes from the one it joins, such as the
+    /// number of its structure. The others get their default.
+    pub inherit: Vec<String>,
 }
 
 /// A socket with its directions checked: along, up and out.
@@ -314,6 +320,12 @@ impl Structure<'_> {
 /// new ones get an `id` too.
 pub fn grow(geometry: &Geometry, kit: &[Piece], growth: &Growth) -> Result<Geometry, Error> {
     check_kit(kit)?;
+    for name in &growth.inherit {
+        if ["P", "orient", "name", "id"].contains(&name.as_str()) {
+            return Err(Error::CannotInherit { name: name.clone() });
+        }
+        geometry.attribute(Level::Point, name).ok_or_else(|| geometry.missing(name, Level::Point))?;
+    }
     if growth.within.is_some() {
         check_step(kit, growth.step)?;
     }
@@ -323,25 +335,11 @@ pub fn grow(geometry: &Geometry, kit: &[Piece], growth: &Growth) -> Result<Geome
             return Err(Error::DuplicateRule { from: rule.from.clone() });
         }
     }
-    let rules = growth.rules.iter().map(|rule| choices(rule, kit, &frames)).collect::<Result<Vec<_>, _>>()?;
-    let pieces = names(geometry)?.iter().map(|name| number_of(kit, name)).collect::<Result<Vec<_>, _>>()?;
-    // Points without orient, or where it is 0, are not turned.
-    let orients = orients(geometry)?.unwrap_or_else(|| vec![[0.0; 4]; geometry.count(Level::Point)]);
-    let poses = places(geometry)?.into_iter().zip(orients).map(|(at, q)| Pose::from_quaternion(at, q));
-    let ids = geometry.ids(Level::Point);
-    let id = |number: usize| ids.map_or(number as u32, |ids| ids[number] as u32);
-    let standing = pieces.into_iter().zip(poses).enumerate().map(|(number, (piece, pose))| {
-        Standing { piece, pose, id: id(number), joined: None, carries: 0, is_gone: false }
-    });
-    let standing = standing.collect();
-    let used = ids.map(|ids| ids.iter().map(|&id| id as u32).collect());
-    let mut structure = Structure { kit, frames: &frames, growth, rules, standing, filled: Vec::new(), ids: used };
-
-    let first = structure.standing.len();
-    (0..first).for_each(|number| structure.fill(number));
+    let mut structure = start(geometry, kit, &frames, growth)?;
     check_start(&structure)?;
+    let first = structure.standing.len();
     let mut ends: Vec<usize> = (0..first).collect();
-    ends.sort_by_key(|&end| id(end));
+    ends.sort_by_key(|&end| structure.standing[end].id);
     if let Some(from) = &growth.from {
         let from = selection(from, geometry)?;
         ends.retain(|&i| from[i]);
@@ -379,13 +377,48 @@ pub fn grow(geometry: &Geometry, kit: &[Piece], growth: &Growth) -> Result<Geome
     result.add_points(&standing().skip(first).map(|s| s.pose.at.map(|x| x as f32)).collect::<Vec<_>>());
     let orient = standing().flat_map(|s| s.pose.quaternion()).map(|x| x as f32).collect();
     result.set_attribute(Level::Point, "orient", Attribute::new(4, Values::Float(orient))?.with_meaning(Meaning::Quaternion))?;
-    if let Some(old) = geometry.attribute(Level::Point, "id").filter(|_| ids.is_some()) {
+    if let Some(old) = geometry.attribute(Level::Point, "id").filter(|_| structure.ids.is_some()) {
         let ids = Attribute::new(1, Values::Int(standing().map(|s| s.id as i32).collect()))?;
         result.set_attribute(Level::Point, "id", ids.with_meaning(old.meaning()).with_default(old.default().clone())?)?;
+    }
+    // The piece that each one started from, which comes before it.
+    let mut roots: Vec<u32> = Vec::new();
+    for (number, standing) in structure.standing.iter().enumerate() {
+        roots.push(standing.joined.map_or(number as u32, |(spot, _)| roots[spot.end]));
+    }
+    let roots: Vec<u32> = roots.into_iter().zip(&structure.standing).filter(|(_, s)| !s.is_gone).map(|(root, _)| root).collect();
+    for name in &growth.inherit {
+        let attribute = geometry.attribute(Level::Point, name).expect("it was checked");
+        result.set_attribute(Level::Point, name, attribute.keep(&roots))?;
     }
     let names = standing().map(|s| kit[s.piece].name.clone()).collect();
     result.set_attribute(Level::Point, "name", Attribute::new(1, Values::String(names))?)?;
     Ok(result)
+}
+
+/// The pieces that there are, before anything grows.
+fn start<'a>(
+    geometry: &Geometry,
+    kit: &'a [Piece],
+    frames: &'a [Vec<Frame>],
+    growth: &'a Growth,
+) -> Result<Structure<'a>, Error> {
+    let rules = growth.rules.iter().map(|rule| choices(rule, kit, frames)).collect::<Result<Vec<_>, _>>()?;
+    let pieces = names(geometry)?.iter().map(|name| number_of(kit, name)).collect::<Result<Vec<_>, _>>()?;
+    // Points without orient, or where it is 0, are not turned.
+    let orients = orients(geometry)?.unwrap_or_else(|| vec![[0.0; 4]; geometry.count(Level::Point)]);
+    let poses = places(geometry)?.into_iter().zip(orients).map(|(at, q)| Pose::from_quaternion(at, q));
+    let ids = geometry.ids(Level::Point);
+    let id = |number: usize| ids.map_or(number as u32, |ids| ids[number] as u32);
+    let standing = pieces.into_iter().zip(poses).enumerate().map(|(number, (piece, pose))| {
+        Standing { piece, pose, id: id(number), joined: None, carries: 0, is_gone: false }
+    });
+    let standing: Vec<_> = standing.collect();
+    let count = standing.len();
+    let used = ids.map(|ids| ids.iter().map(|&id| id as u32).collect());
+    let mut structure = Structure { kit, frames, growth, rules, standing, filled: Vec::new(), ids: used };
+    (0..count).for_each(|number| structure.fill(number));
+    Ok(structure)
 }
 
 fn check_kit(kit: &[Piece]) -> Result<(), Error> {
@@ -408,10 +441,12 @@ fn check_kit(kit: &[Piece]) -> Result<(), Error> {
     Ok(())
 }
 
+fn check_step_size(step: f64) -> Result<(), Error> {
+    if step.is_finite() && step > 0.0 { Ok(()) } else { Err(Error::InvalidStep { value: step }) }
+}
+
 fn check_step(kit: &[Piece], step: f64) -> Result<(), Error> {
-    if !(step.is_finite() && step > 0.0) {
-        return Err(Error::InvalidStep { value: step });
-    }
+    check_step_size(step)?;
     for piece in kit {
         for solid in piece.solid.iter().chain(&piece.clearance) {
             let checks = parts(solid.size.map(|size| f64::from(size) * 0.5), step).iter().map(|parts| parts + 1.0).product();

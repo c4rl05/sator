@@ -1,4 +1,4 @@
-use sator::kit::{Along, Growth, Piece, Place, Rule, Socket, Solid, grow};
+use sator::kit::{Along, Growth, Hanging, Piece, Place, Rule, Socket, Solid, grow, hang};
 use sator::operations::{Transform, copy_named_to_points, copy_to_points, delete, grid, merge, set_attribute, transform};
 use sator::{Attribute, Error, Field, Geometry, Holds, Level, Meaning, Values, math};
 
@@ -219,7 +219,7 @@ fn mistakes_are_reported() {
     let errors = [
         (get(Field::attribute("wieght")), "there is no point attribute named wieght: the point level has P, name, weight"),
         (set(Level::Detail, "out", Field::attribute("a")), "there is no detail attribute named a: the detail level has no attributes"),
-        (set(Level::Primitive, "out", p()), "there is no primitive attribute named P: a field only reads the level where it is evaluated, and P is on: point"),
+        (set(Level::Primitive, "out", p()), "there is no primitive attribute named P: only the primitive level is read here, and P is on: point"),
         (get(Field::attribute("name")), "a field cannot read the point attribute name: it holds text, and fields are plain numbers"),
         (set(Level::Point, "name", 1.0.into()), "a field cannot set the point attribute name: it holds text, and fields are plain numbers. To replace it, remove it first"),
         (set(Level::Point, "weight", p()), "the point attribute weight has size 1 and the field has size 3: to replace it, remove it first"),
@@ -452,7 +452,7 @@ fn rails_take_several_pieces_as_far_apart_as_their_clearance_needs() {
     let vases = |along, chance: Field, within| {
         let place = Place { piece: "vase".into(), socket: "base".into(), turns: vec![0.0], weight: 1.0 };
         let rules = vec![Rule { from: "top".into(), along, chance, places: vec![place] }];
-        let growth = Growth { seed: 1, rules, most: 100, generations: 9, retreat: 1, from: None, within, step: 0.5 };
+        let growth = Growth { seed: 1, rules, most: 100, generations: 9, retreat: 1, from: None, within, step: 0.5, inherit: vec![] };
         let g = grow(&shelf, &kit, &growth).unwrap();
         let mut x: Vec<f32> = g.positions()[3..].iter().step_by(3).copied().collect();
         x.sort_by(f32::total_cmp);
@@ -488,7 +488,7 @@ fn nothing_thicker_than_the_step_is_missed() {
     let added = |piece: &str, step, within: Field| {
         let place = Place { piece: piece.into(), socket: "in".into(), turns: vec![0.0], weight: 1.0 };
         let rules = vec![Rule { from: "hole".into(), along: Along::Middle, chance: 1.0.into(), places: vec![place] }];
-        let growth = Growth { seed: 1, rules, most: 9, generations: 1, retreat: 0, from: None, within: Some(within), step };
+        let growth = Growth { seed: 1, rules, most: 9, generations: 1, retreat: 0, from: None, within: Some(within), step, inherit: vec![] };
         grow(&wall, &kit, &growth).map(|g| g.count(Level::Point) - 1)
     };
     let x = || Field::position().component(0);
@@ -553,8 +553,8 @@ fn mistakes_in_a_kit_are_reported() {
     assert!(wrong(&|s, _, _| *s = Geometry::from_points(vec![[0.0; 3]])).starts_with("the points do not say what stands there"));
     assert_eq!(wrong(&|_, _, g| g.rules[0].along = Along::Every(f64::INFINITY)), "the distance between pieces along a rail is inf: it has to be a number above 0");
     let crowded = |along| wrong(&|_, k, g| { k[1].sockets[1].length = 4.0; g.rules[0].along = along });
-    assert_eq!(crowded(Along::Every(1e-6)), "the rule for end makes 4000001 places along a rail: it can have up to 10000, with a larger distance or a smaller number");
-    assert_eq!(crowded(Along::Random(10001)), "the rule for end makes 10001 places along a rail: it can have up to 10000, with a larger distance or a smaller number");
+    assert_eq!(crowded(Along::Every(1e-6)), "end gets 4000001 places along a rail: it can have up to 10000, with a larger distance or a smaller number");
+    assert_eq!(crowded(Along::Random(10001)), "end gets 10001 places along a rail: it can have up to 10000, with a larger distance or a smaller number");
     assert_eq!(wrong(&|_, k, _| k.push(k[1].clone())), "the kit has more than one piece named straight: each one needs its own name");
     assert_eq!(wrong(&|_, _, g| g.rules.push(g.rules[0].clone())), "there is more than one rule for end: put all its places in the same one");
     assert_eq!(wrong(&|_, k, _| k[1].solid[0].size[1] = -1.0), "the piece straight has a solid or clearance with size [1.0, -1.0, 1.0]: its center and size have to be finite, and no size below 0");
@@ -562,8 +562,8 @@ fn mistakes_in_a_kit_are_reported() {
     assert_eq!(wrong(&|_, _, g| g.rules[0].places[0].turns.clear()), "the place for the piece straight has no turns: it needs at least one, such as 0");
     assert_eq!(wrong(&|_, _, g| g.rules[0].places[0].turns[0] = f64::NAN), "the place for the piece straight has the turn NaN: it has to be a finite number of degrees");
     assert_eq!(wrong(&|_, _, g| g.rules[0].places[0].weight = -1.0), "the place for the piece straight has the weight -1: it has to be finite, and 0 or more");
-    assert_eq!(wrong(&|_, _, g| g.rules[0].chance = f64::NAN.into()), "the chance of the rule for end is NaN at [0.0, 0.0, 0.5]: it has to be a number, usually from 0 to 1");
-    assert_eq!(wrong(&|_, _, g| g.rules[0].chance = Field::position()), "the chance of the rule for end has size 3: it has to be 1, such as one component or the length");
+    assert_eq!(wrong(&|_, _, g| g.rules[0].chance = f64::NAN.into()), "the chance for end is NaN at [0.0, 0.0, 0.5]: it has to be a number, usually from 0 to 1");
+    assert_eq!(wrong(&|_, _, g| g.rules[0].chance = Field::position()), "the chance for end has size 3: it has to be 1, such as one component or the length");
     assert_eq!(wrong(&|_, _, g| g.rules[0].chance = Field::attribute("v")), "there is no point attribute named v: the point level has N, P, id");
     let at = |s: &mut Geometry, places: Vec<[f32; 3]>| {
         let names = vec!["cross".to_string(); places.len()];
@@ -674,6 +674,200 @@ fn the_path_through_the_world_stays_clear() {
                     let x = p[0] + v[0] + q[3] * t[0] + q[1] * t[2] - q[2] * t[1];
                     let y = p[1] + v[1] + q[3] * t[1] + q[2] * t[0] - q[0] * t[2];
                     assert!((x * x + y * y).sqrt() > blocks::CLEAR as f32 - 0.02, "{} at {p:?}", piece.name);
+                }
+            }
+        }
+    }
+}
+
+/// Posts with hooks on their sides, and a wall, which has none.
+fn posts(places: &[([f32; 3], &str)]) -> (Geometry, Vec<Piece>) {
+    let hook = |x: f32| Socket { name: "hook".into(), at: [x * 0.1, 1.9, 0.0], out: [x, 0., 0.], up: [0., 1., 0.], length: 0.0 };
+    let top = Socket { name: "top".into(), at: [0., 2., 0.], out: [0., 1., 0.], up: [0., 0., 1.], length: 0.0 };
+    let solid = |size: [f32; 3]| vec![Solid { center: [0.0, size[1] * 0.5, 0.0], size }];
+    let kit = vec![
+        Piece { name: "post".into(), solid: solid([0.2, 2.0, 0.2]), sockets: vec![hook(1.0), hook(-1.0), top], ..Default::default() },
+        Piece { name: "wall".into(), solid: solid([0.1, 3.0, 2.0]), ..Default::default() },
+        Piece { name: "curb".into(), solid: solid([0.1, 1.0, 2.0]), ..Default::default() },
+        Piece { name: "air".into(), clearance: solid([0.1, 3.0, 2.0]), ..Default::default() },
+    ];
+    let mut g = Geometry::from_points(places.iter().map(|(at, _)| *at).collect());
+    g.set_attribute(Level::Point, "name", texts(&places.iter().map(|(_, name)| *name).collect::<Vec<_>>())).unwrap();
+    (g, kit)
+}
+
+fn hanging() -> Hanging {
+    Hanging {
+        seed: 1,
+        from: "hook".into(),
+        along: Along::Middle,
+        chance: 1.0.into(),
+        distance: [1.0, 5.0],
+        slack: [0.1, 0.1],
+        radius: 0.02,
+        most: 2,
+        apart: None,
+        within: None,
+        step: 0.2,
+        segments: 16,
+    }
+}
+
+#[test]
+fn a_line_hangs_between_two_places() {
+    let (g, kit) = posts(&[([0.0; 3], "post"), ([4.0, 1.0, 0.0], "post")]);
+    let line = hang(&g, &kit, &hanging()).unwrap();
+    assert_eq!((line.count(Level::Primitive), line.count(Level::Point)), (1, 19));
+    assert!(!line.primitives()[0].closed);
+    let mut points: Vec<[f64; 3]> = line.positions().chunks(3).map(|p| [0, 1, 2].map(|i| p[i] as f64)).collect();
+    points.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let distance = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
+    // From one hook to the other, 10 % longer than straight, and below it.
+    assert!(distance(points[0], [0.1, 1.9, 0.0]) < 1e-5 && distance(points[18], [3.9, 2.9, 0.0]) < 1e-5);
+    let hung = &points[1..18];
+    let length: f64 = hung.windows(2).map(|two| distance(two[0], two[1])).sum();
+    assert!((length / distance(hung[0], hung[16]) - 1.1).abs() < 1e-4, "{length}");
+    assert!(hung[1..16].iter().all(|p| p[1] < 1.9 + (p[0] - 0.12) / 3.76 - 0.05));
+    // Without slack it is straight.
+    let straight = hang(&g, &kit, &Hanging { slack: [0.0, 0.0], ..hanging() }).unwrap();
+    assert!(straight.positions().chunks(3).skip(1).take(17).all(|p| (p[1] - (1.9 + (p[0] - 0.12) / 3.76)).abs() < 1e-4));
+}
+
+#[test]
+fn a_line_is_not_made_through_anything() {
+    let count = |between: &[([f32; 3], &str)], change: &dyn Fn(&mut Hanging)| {
+        let (g, kit) = posts(&[&[([0.0; 3], "post"), ([4.0, 0.0, 0.0], "post")], between].concat());
+        let mut hanging = hanging();
+        change(&mut hanging);
+        hang(&g, &kit, &hanging).unwrap().count(Level::Primitive)
+    };
+    let same = |_: &mut Hanging| {};
+    assert_eq!(count(&[], &same), 1);
+    assert_eq!(count(&[([2.0, 0.0, 0.0], "wall")], &same), 0);
+    assert_eq!(count(&[([2.0, 0.0, 0.0], "air")], &same), 0);
+    // The curb is only in the way of what hangs low.
+    assert_eq!(count(&[([2.0, 0.0, 0.0], "curb")], &same), 1);
+    assert_eq!(count(&[([2.0, 0.0, 0.0], "curb")], &|h| h.slack = [0.3, 0.3]), 0);
+    // The wall ends 1 to the side. The line is 0.02 thick in each direction.
+    assert_eq!(count(&[([2.0, 0.0, 1.019], "wall")], &same), 0);
+    assert_eq!(count(&[([2.0, 0.0, 1.021], "wall")], &same), 1);
+    // From the top of a post it would go down through the post itself.
+    assert_eq!(count(&[], &|h| h.from = "top".into()), 0);
+    assert_eq!(count(&[], &|h| (h.from, h.slack) = ("top".into(), [0.0; 2])), 1);
+    let z = || Field::position().component(2);
+    assert_eq!(count(&[], &|h| h.within = Some(z().less_or_equal(0.021))), 1);
+    assert_eq!(count(&[], &|h| h.within = Some(z().less_or_equal(0.019))), 0);
+    assert_eq!(count(&[], &|h| h.distance = [1.0, 3.7]), 0);
+    assert_eq!(count(&[], &|h| h.chance = 0.0.into()), 0);
+}
+
+#[test]
+fn lines_are_limited_and_do_not_depend_on_order() {
+    let places: Vec<[f32; 3]> = (0..12).map(|i| [(i % 4) as f32 * 2.0, 0.0, (i / 4) as f32 * 2.0]).collect();
+    let lines = |order: &[usize], change: &dyn Fn(&mut Hanging)| {
+        let (mut g, kit) = posts(&order.iter().map(|&i| (places[i], "post")).collect::<Vec<_>>());
+        let ints = |values: Vec<i32>| Attribute::new(1, Values::Int(values)).unwrap();
+        g.set_attribute(Level::Point, "id", ints(order.iter().map(|&i| i as i32 * 7).collect())).unwrap();
+        g.set_attribute(Level::Point, "row", ints(order.iter().map(|&i| i as i32 / 4).collect())).unwrap();
+        let mut hanging = hanging();
+        change(&mut hanging);
+        let lines = hang(&g, &kit, &hanging).unwrap();
+        // The posts of both ends, which are the closest ones.
+        let post = |v: u32| {
+            let p = &lines.positions()[v as usize * 3..][..3];
+            places.iter().position(|q| (p[0] - q[0]).abs() < 0.2 && (p[2] - q[2]).abs() < 0.2).unwrap()
+        };
+        let mut pairs: Vec<[usize; 2]> = lines.primitives().iter().map(|line| {
+            let vertices = &lines.vertices()[line.vertices()];
+            let (a, b) = (post(vertices[0]), post(vertices[vertices.len() - 1]));
+            [a.min(b), a.max(b)]
+        }).collect();
+        pairs.sort();
+        pairs
+    };
+    let straight: Vec<usize> = (0..12).collect();
+    let all = lines(&straight, &|_| {});
+    assert!(all.len() > 4 && all.iter().all(|[a, b]| a != b));
+    assert_eq!(all, lines(&[5, 2, 11, 0, 7, 9, 1, 3, 10, 4, 8, 6], &|_| {}));
+    assert_ne!(all, lines(&straight, &|h| h.seed = 2));
+    let one = lines(&straight, &|h| h.most = 1);
+    assert!(!one.is_empty() && (0..12).all(|post| one.iter().flatten().filter(|&&other| other == post).count() <= 1));
+    let apart = lines(&straight, &|h| h.apart = Some("row".into()));
+    assert!(all.iter().any(|[a, b]| a / 4 == b / 4));
+    assert!(!apart.is_empty() && apart.iter().all(|[a, b]| a / 4 != b / 4));
+}
+
+#[test]
+fn mistakes_in_what_hangs_are_reported() {
+    let (g, kit) = posts(&[([0.0; 3], "post"), ([4.0, 0.0, 0.0], "post")]);
+    let wrong = |change: &dyn Fn(&mut Hanging)| {
+        let mut hanging = hanging();
+        change(&mut hanging);
+        hang(&g, &kit, &hanging).unwrap_err().to_string()
+    };
+    assert_eq!(wrong(&|h| h.from = "nail".into()), "no piece of the kit has a socket named nail: they have hook, top");
+    assert_eq!(wrong(&|h| h.distance = [5.0, 1.0]), "the distance goes from 5 to 1: both have to be finite and 0 or more, with the lower one first");
+    assert_eq!(wrong(&|h| h.slack = [-0.1, 0.1]), "the slack goes from -0.1 to 0.1: both have to be finite and 0 or more, with the lower one first");
+    assert_eq!(wrong(&|h| h.radius = 0.0), "the radius is 0: it has to be a number above 0");
+    assert_eq!(wrong(&|h| h.segments = 1), "a line cannot have 1 segments: it has to be from 2 to 1000");
+    assert_eq!(wrong(&|h| h.apart = Some("run".into())), "there is no point attribute named run: the point level has P, name");
+    assert_eq!(wrong(&|h| (h.within, h.step) = (Some(1.0.into()), 1e-6)), "the longest line needs 5500000 checks: it can need up to 100000, with a larger step");
+    assert_eq!(wrong(&|h| h.within = Some(Field::attribute("N"))), "there is no point attribute named N: the point level has P, id");
+}
+
+#[test]
+fn new_pieces_inherit_what_is_asked_for() {
+    let mut two = merge([&checksum::start(), &transform(&checksum::start(), &Transform { translate: [0., 0., 9.], ..Default::default() }).unwrap()]).unwrap();
+    two.set_attribute(Level::Point, "run", floats(1, &[5.0, 6.0])).unwrap();
+    two.set_attribute(Level::Point, "other", floats(1, &[1.0, 1.0])).unwrap();
+    let growth = Growth { generations: 4, inherit: vec!["run".into()], ..checksum::growth() };
+    let g = grow(&two, &checksum::pipes(), &growth).unwrap();
+    let get = |name| g.attribute(Level::Point, name).unwrap().floats().unwrap();
+    // They cannot have gone further than halfway.
+    assert!(g.count(Level::Point) > 12);
+    assert!(g.positions().chunks(3).zip(get("run")).all(|(p, &run)| run == if p[2] < 4.5 { 5.0 } else { 6.0 }));
+    assert!(get("other")[2..].iter().all(|&x| x == 0.0));
+    let wrong = |name: &str| grow(&two, &checksum::pipes(), &Growth { inherit: vec![name.into()], ..growth.clone() }).unwrap_err().to_string();
+    assert_eq!(wrong("id"), "a new piece cannot inherit id: each piece has its own P, orient, name and id");
+    assert_eq!(wrong("ran"), "there is no point attribute named ran: the point level has P, name, other, run");
+}
+
+#[test]
+fn cables_stay_in_their_block_and_out_of_everything() {
+    let kit = blocks::kit();
+    for number in [[0, 0, 0], [0, 0, 1], [3_000_000, 2, -5]] {
+        let pieces = blocks::block(1, number).unwrap();
+        let cables = blocks::cables(1, number, &pieces).unwrap();
+        assert_eq!(cables, blocks::cables(1, number, &pieces).unwrap());
+        assert!(cables.count(Level::Primitive) > 10, "{}", cables.count(Level::Primitive));
+        let names = pieces.attribute(Level::Point, "name").unwrap().strings().unwrap();
+        let orients = pieces.attribute(Level::Point, "orient").unwrap().floats().unwrap();
+        let points: Vec<[f32; 3]> = cables.positions().chunks(3).map(|p| [p[0], p[1], p[2]]).collect();
+        for line in cables.primitives() {
+            let line = &points[line.vertices()];
+            assert!(line.iter().flatten().all(|x| x.abs() <= 10.8));
+            // Between the ends, which touch what they are attached to.
+            for two in line[1..line.len() - 1].windows(2) {
+                for step in 0..10 {
+                    let at: [f32; 3] = std::array::from_fn(|i| two[0][i] + (two[1][i] - two[0][i]) * step as f32 / 10.0);
+                    if number[0] == 0 {
+                        assert!((at[0] * at[0] + at[1] * at[1]).sqrt() > 2.99);
+                    }
+                    for (i, p) in pieces.positions().chunks(3).enumerate() {
+                        let away = [0, 1, 2].map(|k| at[k] - p[k]);
+                        // Turned back to the space of the piece.
+                        let q = [-orients[i * 4], -orients[i * 4 + 1], -orients[i * 4 + 2], orients[i * 4 + 3]];
+                        let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+                        let u = [q[0], q[1], q[2]];
+                        let t = cross(u, away).map(|x| x * 2.0);
+                        let s = cross(u, t);
+                        let local: [f32; 3] = std::array::from_fn(|k| away[k] + q[3] * t[k] + s[k]);
+                        for solid in &kit.iter().find(|piece| piece.name == names[i]).unwrap().solid {
+                            let beyond = [0, 1, 2].map(|k| ((local[k] - solid.center[k]).abs() - solid.size[k] * 0.5).max(0.0));
+                            let distance = beyond.iter().map(|x| x * x).sum::<f32>().sqrt();
+                            assert!(distance > 0.0198, "{distance} from a {}", names[i]);
+                        }
+                    }
                 }
             }
         }

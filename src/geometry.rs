@@ -138,6 +138,17 @@ impl Geometry {
         self.attributes[level as usize].get(name)
     }
 
+    /// The error for an attribute that is not on a level.
+    pub(crate) fn missing(&self, name: &str, level: Level) -> Error {
+        let levels = [Level::Point, Level::Vertex, Level::Primitive, Level::Detail];
+        Error::MissingAttribute {
+            name: name.into(),
+            level,
+            other_levels: levels.into_iter().filter(|&other| self.attribute(other, name).is_some()).collect(),
+            available: self.attributes(level).map(|(name, _)| name.into()).collect(),
+        }
+    }
+
     /// What randomness follows: `id`, when it is one integer for each element.
     pub(crate) fn ids(&self, level: Level) -> Option<&[i32]> {
         self.attribute(level, "id").filter(|id| id.size() == 1 && !id.is_array())?.ints()

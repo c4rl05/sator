@@ -9,7 +9,7 @@ use sator::{Attribute, Field, Geometry, Level, Values};
 pub mod blocks;
 
 #[allow(dead_code)]
-pub const EXPECTED: u32 = 1992768469;
+pub const EXPECTED: u32 = 2434473026;
 
 /// Pipes one unit long, that go on or turn.
 pub fn pipes() -> Vec<Piece> {
@@ -34,7 +34,7 @@ pub fn growth() -> Growth {
     let place = |piece: &str, turns: &[f64], weight| Place { piece: piece.into(), socket: "in".into(), turns: turns.to_vec(), weight };
     let places = vec![place("straight", &[0.0], 1.0), place("elbow", &[0.0, 90.0, 180.0, 270.0], 1.0)];
     let rules = vec![Rule { from: "end".into(), along: Along::Middle, chance: 1.0.into(), places }];
-    Growth { seed: 1, rules, most: 200, generations: 1000, retreat: 3, from: None, within: None, step: 0.5 }
+    Growth { seed: 1, rules, most: 200, generations: 1000, retreat: 3, from: None, within: None, step: 0.5, inherit: vec![] }
 }
 
 #[unsafe(no_mangle)]
@@ -67,6 +67,8 @@ pub extern "C" fn checksum() -> u32 {
     let points = set(points, "pscale", Field::random(1, 2) + 0.5);
     let change = Transform { translate: [1.0, 2.0, 3.0], rotate: [10.0, 20.0, 30.0], scale: [1.1, 0.7, 1.3] };
     let copies = transform(&merge([&copy_to_points(&pipes, &points).unwrap(), &block]).unwrap(), &change).unwrap();
+    let cables = blocks::cables(1, [1_000_000, -7, 3], &block).unwrap();
+    sum = cables.positions().iter().fold(sum, |sum, x| (sum ^ x.to_bits()).wrapping_mul(0x0100_0193).rotate_left(5));
     let values = [&pipes, &block, &copies].into_iter().flat_map(|g| ["P", "orient"].map(|name| g.attribute(Level::Point, name).unwrap().floats().unwrap()));
     for value in values.flatten() {
         sum = (sum ^ value.to_bits()).wrapping_mul(0x0100_0193).rotate_left(5);

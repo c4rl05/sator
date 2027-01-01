@@ -193,18 +193,7 @@ impl Field {
                 Column { size: numbers.len(), values }
             }
             Field::Attribute(name) => {
-                let missing = || {
-                    let levels = [Level::Point, Level::Vertex, Level::Primitive, Level::Detail];
-                    let other_levels = levels.into_iter().filter(|&other| geometry.attribute(other, name).is_some());
-                    let available = geometry.attributes(level).map(|(name, _)| name.into());
-                    Error::MissingAttribute {
-                        name: name.clone(),
-                        level,
-                        other_levels: other_levels.collect(),
-                        available: available.collect(),
-                    }
-                };
-                let attribute = geometry.attribute(level, name).ok_or_else(missing)?;
+                let attribute = geometry.attribute(level, name).ok_or_else(|| geometry.missing(name, level))?;
                 let values = match (attribute.holds(), attribute.values()) {
                     (Holds::Integers, Values::Int(v)) => v.iter().map(|&x| x as f64).collect(),
                     (Holds::Floats, Values::Float(v)) => v.iter().map(|&x| x as f64).collect(),

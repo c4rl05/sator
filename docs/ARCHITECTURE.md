@@ -131,7 +131,9 @@ In the geometry each piece is a point, with `name`, `P` and `orient`. So a struc
 
 Pieces never overlap, and neither do their clearances. A field decides where they can be, so a box to stay inside or a path to keep clear need no options of their own. When a piece leads nowhere, it can be taken back to try another way.
 
-Growing in several steps gives each one its own rules: first the trunks, then branches from their sides, then what hangs from all of them.
+Growing in several steps gives each one its own rules: first the trunks, then branches from their sides, then what hangs from all of them. New pieces can inherit attributes, such as the number of their trunk.
+
+`hang` adds lines between pieces, such as cables and ropes, and returns them as open polygons. They hang from sockets, longer than straight by some slack, and one that would go through a piece is not made.
 
 ## Errors
 
@@ -190,7 +192,7 @@ Work done on a GPU is outside this guarantee.
 
 Added since:
 
-- [Kits](#kits), to grow structures from pieces
+- [Kits](#kits), to grow structures from pieces and hang lines between them
 - Operations: merge, transform, copy to points
 
 Everything else waits until it is asked for, including other kinds of primitive.

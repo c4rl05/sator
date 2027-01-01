@@ -190,6 +190,16 @@ impl Attribute {
         }
     }
 
+    /// Whether two elements have the same value.
+    pub(crate) fn is_same(&self, a: usize, b: usize) -> bool {
+        let (a, b) = (self.range(a), self.range(b));
+        match &*self.values {
+            Values::Int(v) => v[a] == v[b],
+            Values::Float(v) => v[a] == v[b],
+            Values::String(v) => v[a] == v[b],
+        }
+    }
+
     /// The same attribute for only some of the elements, in the order given.
     pub(crate) fn keep(&self, elements: &[u32]) -> Self {
         let mut values = self.values.empty_like();

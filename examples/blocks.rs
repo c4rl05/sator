@@ -1,9 +1,9 @@
-//! A world of pipes without end, built one block at a time.
+//! A world of pipes and cables without end, built one block at a time.
 //!
 //! A block depends only on the seed and its number, so blocks can be built in any order, and
 //! again at any time. Run it with `cargo run --release --example blocks`.
 
-use sator::kit::{Along, Growth, Piece, Place, Rule, Socket, Solid, grow};
+use sator::kit::{Along, Growth, Hanging, Piece, Place, Rule, Socket, Solid, grow, hang};
 use sator::operations::{delete, grid, set_attribute};
 use sator::{Attribute, Error, Field, Geometry, Level, Values, math};
 
@@ -53,6 +53,14 @@ pub fn origin(block: [i32; 3]) -> [f64; 3] {
     block.map(|i| f64::from(i) * SIDE)
 }
 
+/// What stays in a block never meets what is in another, and leaves the path clear.
+fn within(number: [i32; 3]) -> Field {
+    let p = |axis| Field::position().component(axis).abs();
+    let inside = p(0).max(p(1)).max(p(2)).less_or_equal(SIDE * 0.5);
+    let world = || Field::position() + origin(number);
+    inside * Field::vector([world().component(0), world().component(1)]).length().greater_or_equal(CLEAR)
+}
+
 /// The pieces of one block. Positions count from the middle of the block, so they are as precise
 /// far away as they are near.
 pub fn block(seed: u32, block: [i32; 3]) -> Result<Geometry, Error> {
@@ -62,7 +70,8 @@ pub fn block(seed: u32, block: [i32; 3]) -> Result<Geometry, Error> {
     // Each cell of a lattice can have a pipe in one direction. Directions have their own rows, so
     // pipes never meet.
     let cells = grid([CELLS; 3], [STEP as f32; 3]);
-    let even = |axis| (Field::position().component(axis) / STEP + (CELLS - 1) as f64 * 0.5).round().modulo(2.0).equal(0.0);
+    let cell = |axis| (Field::position().component(axis) / STEP + f64::from(CELLS - 1) * 0.5).round();
+    let even = |axis| cell(axis).modulo(2.0).equal(0.0);
     let odd = |axis| Field::from(1.0) - even(axis);
     let (x, y, z) = (|| even(1) * even(2), || even(0) * odd(2), || odd(0) * odd(1));
     let by_direction = |values: [Field; 3]| {
@@ -83,6 +92,10 @@ pub fn block(seed: u32, block: [i32; 3]) -> Result<Geometry, Error> {
 
     // The numbers of the cells, so that what grows from a pipe does not depend on the others.
     let pipes = set_attribute(&cells, Level::Point, "id", &Field::Number)?;
+    // A number for each row, to tell one run from another.
+    let (side, rows) = (f64::from(CELLS), f64::from(CELLS * CELLS));
+    let run = by_direction([cell(1) + cell(2) * side, cell(0) + cell(2) * side + rows, cell(0) + cell(1) * side + rows * 2.0]);
+    let pipes = set_attribute(&pipes, Level::Point, "run", &run)?;
     let pipes = delete(&pipes, Level::Point, &pipe.equal(0.0))?;
     let half = 0.5f64.sqrt();
     let turns = by_direction([[0.0, 0.0, 0.0, 1.0].into(), [0.0, 0.0, half, half].into(), [0.0, -half, 0.0, half].into()]);
@@ -90,11 +103,6 @@ pub fn block(seed: u32, block: [i32; 3]) -> Result<Geometry, Error> {
     let names = vec!["pipe".to_string(); pipes.count(Level::Point)];
     pipes.set_attribute(Level::Point, "name", Attribute::new(1, Values::String(names))?)?;
 
-    // What grows from them stays in the block, so it never meets what grows in another.
-    let p = |axis| Field::position().component(axis).abs();
-    let inside = p(0).max(p(1)).max(p(2)).less_or_equal(SIDE * 0.5);
-    let clear = Field::vector([world().component(0), world().component(1)]).length().greater_or_equal(CLEAR);
-    let within = inside * clear;
     // Some areas are dense, and others empty.
     let density = Field::noise(world() / 15.0 + 0.37, seed ^ 2) * 0.8;
     let rule = |from: &str, along, chance, piece: &str| Rule {
@@ -110,13 +118,33 @@ pub fn block(seed: u32, block: [i32; 3]) -> Result<Geometry, Error> {
         generations,
         retreat: 0,
         from: None,
-        within: Some(within.clone()),
+        within: Some(within(block)),
         step: 0.5,
+        inherit: vec!["run".into()],
     };
     let branches = vec![rule("side", Along::Random(1), density.clone(), "branch"), rule("end", Along::Middle, 0.5.into(), "branch")];
     let lamps = vec![rule("side", Along::Every(0.8), density, "lamp")];
     let all = grow(&pipes, &kit(), &growth(0, 3, branches))?;
     grow(&all, &kit(), &growth(1, 1, lamps))
+}
+
+/// The cables of one block, between its pieces.
+pub fn cables(seed: u32, number: [i32; 3], pieces: &Geometry) -> Result<Geometry, Error> {
+    let hanging = Hanging {
+        seed: math::hash(&[seed, 2, number[0] as u32, number[1] as u32, number[2] as u32]),
+        from: "side".into(),
+        along: Along::Random(1),
+        chance: 0.3.into(),
+        distance: [2.0, 7.5],
+        slack: [0.03, 0.18],
+        radius: 0.02,
+        most: 2,
+        apart: Some("run".into()),
+        within: Some(within(number)),
+        step: 0.5,
+        segments: 12,
+    };
+    hang(pieces, &kit(), &hanging)
 }
 
 fn main() -> Result<(), Error> {
@@ -127,6 +155,8 @@ fn main() -> Result<(), Error> {
         let names = block.attribute(Level::Point, "name").and_then(Attribute::strings).unwrap_or_default();
         let count = |name: &str| names.iter().filter(|other| *other == name).count();
         println!("block {number:?}: {} pipes, {} branches, {} lamps in {time:?}", count("pipe"), count("branch"), count("lamp"));
+        let start = std::time::Instant::now();
+        println!("  and {} cables in {:?}", cables(1, number, &block)?.count(Level::Primitive), start.elapsed());
     }
     Ok(())
 }
