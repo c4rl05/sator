@@ -12,6 +12,9 @@ const TOUCH: f64 = 1e-4;
 /// The most places along one rail.
 const MOST_PLACES: u32 = 10_000;
 
+/// The most points where one solid is checked.
+const MOST_CHECKS: u32 = 100_000;
+
 /// A box, in the space of its piece.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Solid {
@@ -98,10 +101,14 @@ pub struct Growth {
     pub retreat: u32,
     /// The pieces to grow from, as a field on points that is not 0. All of them if there is none.
     pub from: Option<Field>,
-    /// Where pieces can be, as a field that is not 0. It is checked on a lattice of 3 × 3 × 3
-    /// points for each solid. It can read their position, `P`, and `N`, which is where the piece
+    /// Where pieces can be, as a field that is not 0. It is checked at points all over each solid
+    /// and clearance, and has to hold at every one. It can read their position, `P`, and `N`, which is where the piece
     /// leaves the one it joins. If it is random, each place gets one number for the whole piece.
     pub within: Option<Field>,
+    /// The most distance between the points where `within` is checked, along each side of a solid.
+    /// A smaller one is slower. Something to avoid that is thinner than this can be missed, and a
+    /// corner or a round shape can be cut by a part of it.
+    pub step: f64,
 }
 
 type V3 = [f64; 3];
@@ -176,21 +183,20 @@ struct Frame {
     axes: [V3; 3],
 }
 
-/// A solid in the space of everything.
+/// A solid or clearance in the space of everything.
 struct Block {
     center: V3,
     half: V3,
     axes: [V3; 3],
     /// Half of the box around it with straight sides.
     around: V3,
-    is_clearance: bool,
 }
 
 impl Block {
-    fn new(solid: &Solid, pose: &Pose, is_clearance: bool) -> Self {
+    fn new(solid: &Solid, pose: &Pose) -> Self {
         let half = solid.size.map(|s| f64::from(s).abs() * 0.5);
         let around = std::array::from_fn(|i| (0..3).map(|k| pose.axes[k][i].abs() * half[k]).sum());
-        Self { center: pose.apply(solid.center.map(f64::from)), half, axes: pose.axes, around, is_clearance }
+        Self { center: pose.apply(solid.center.map(f64::from)), half, axes: pose.axes, around }
     }
 
     /// Whether they share more than `touch`.
@@ -212,8 +218,7 @@ impl Block {
 }
 
 fn blocks(piece: &Piece, pose: &Pose) -> Vec<Block> {
-    let solid = piece.solid.iter().map(|s| Block::new(s, pose, false));
-    solid.chain(piece.clearance.iter().map(|s| Block::new(s, pose, true))).collect()
+    piece.solid.iter().chain(&piece.clearance).map(|solid| Block::new(solid, pose)).collect()
 }
 
 /// A way to join a piece, ready to try.
@@ -319,7 +324,7 @@ impl Structure<'_> {
                 continue;
             }
             if let Some(within) = &self.growth.within
-                && !is_within(within, &added, out, spot.seed as i32)?
+                && !is_within(self.growth, within, &added, out, spot.seed as i32)?
             {
                 continue;
             }
@@ -374,6 +379,9 @@ impl Structure<'_> {
 /// new ones get an `id` too.
 pub fn grow(geometry: &Geometry, kit: &[Piece], growth: &Growth) -> Result<Geometry, Error> {
     check_kit(kit)?;
+    if growth.within.is_some() {
+        check_step(kit, growth.step)?;
+    }
     let frames = kit.iter().map(frames).collect::<Result<Vec<_>, _>>()?;
     for (i, rule) in growth.rules.iter().enumerate() {
         if growth.rules[..i].iter().any(|other| other.from == rule.from) {
@@ -462,6 +470,21 @@ fn check_kit(kit: &[Piece]) -> Result<(), Error> {
     Ok(())
 }
 
+fn check_step(kit: &[Piece], step: f64) -> Result<(), Error> {
+    if !(step.is_finite() && step > 0.0) {
+        return Err(Error::InvalidStep { value: step });
+    }
+    for piece in kit {
+        for solid in piece.solid.iter().chain(&piece.clearance) {
+            let checks = parts(solid.size.map(|size| f64::from(size) * 0.5), step).iter().map(|parts| parts + 1.0).product();
+            if checks > f64::from(MOST_CHECKS) {
+                return Err(Error::TooManyChecks { piece: piece.name.clone(), checks, most: MOST_CHECKS });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Checks that the pieces to grow from do not overlap each other.
 fn check_start(structure: &Structure) -> Result<(), Error> {
     let largest = structure.standing.iter().flat_map(|s| s.pose.at).fold(0.0, |most: f64, x| most.max(x.abs()));
@@ -496,13 +519,23 @@ fn joined(at: V3, up: V3, out: V3, choice: &Choice) -> Pose {
     Pose { at: sub(at, turned.turn(choice.frame.at)), axes }
 }
 
-fn is_within(field: &Field, blocks: &[Block], out: V3, id: i32) -> Result<bool, Error> {
+/// How many parts each side of a solid is divided into, to check it. The middle is always checked.
+fn parts(half: V3, step: f64) -> V3 {
+    half.map(|half| (half / step - 1e-6).ceil().max(1.0) * 2.0)
+}
+
+fn is_within(growth: &Growth, field: &Field, blocks: &[Block], out: V3, id: i32) -> Result<bool, Error> {
     let mut points: Vec<(V3, V3)> = Vec::new();
-    for block in blocks.iter().filter(|block| !block.is_clearance) {
-        for i in 0..27 {
-            let steps = [i % 3, i / 3 % 3, i / 9].map(|step| f64::from(step) - 1.0);
-            let offset = (0..3).map(|k| scale(block.axes[k], block.half[k] * steps[k]));
-            points.push((offset.fold(block.center, add), out));
+    for block in blocks {
+        // What only touches the limit is within it.
+        let half = block.half.map(|half| (half - TOUCH).max(0.0));
+        let parts = parts(block.half, growth.step);
+        let along = |k: usize, i: u32| scale(block.axes[k], half[k] * (f64::from(i) / parts[k] * 2.0 - 1.0));
+        for z in 0..=parts[2] as u32 {
+            for y in 0..=parts[1] as u32 {
+                let row = add(block.center, add(along(1, y), along(2, z)));
+                points.extend((0..=parts[0] as u32).map(|x| (add(row, along(0, x)), out)));
+            }
         }
     }
     // Random numbers are the same everywhere in a piece, and different for each place.

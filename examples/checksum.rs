@@ -30,7 +30,7 @@ pub fn growth() -> Growth {
     let place = |piece: &str, turns: &[f64], weight| Place { piece: piece.into(), socket: "in".into(), turns: turns.to_vec(), weight };
     let places = vec![place("straight", &[0.0], 1.0), place("elbow", &[0.0, 90.0, 180.0, 270.0], 1.0)];
     let rules = vec![Rule { from: "end".into(), along: Along::Middle, chance: 1.0.into(), places }];
-    Growth { seed: 1, rules, most: 200, generations: 1000, retreat: 3, from: None, within: None }
+    Growth { seed: 1, rules, most: 200, generations: 1000, retreat: 3, from: None, within: None, step: 0.5 }
 }
 
 #[unsafe(no_mangle)]

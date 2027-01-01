@@ -85,6 +85,10 @@ pub enum Error {
     InvalidChance { from: String, at: [f32; 3] },
     /// The chance of a rule, with more than one number.
     ChanceSize { from: String, size: usize },
+    /// A distance between checks that is not a number above 0.
+    InvalidStep { value: f64 },
+    /// A solid or clearance that needs too many checks to see if it is within a field.
+    TooManyChecks { piece: String, checks: f64, most: u32 },
     /// A piece to grow from, with a position or orientation that is not finite.
     NotFinite { name: &'static str, number: usize },
     /// Two pieces to grow from that fill the same space.
@@ -256,6 +260,14 @@ impl fmt::Display for Error {
             Error::ChanceSize { from, size } => write!(
                 f,
                 "the chance of the rule for {from} has size {size}: it has to be 1, such as one component or the length"
+            ),
+            Error::InvalidStep { value } => {
+                write!(f, "the step is {value}: it has to be a number above 0, such as the width of the thinnest thing to avoid")
+            }
+            Error::TooManyChecks { piece, checks, most } => write!(
+                f,
+                "the piece {piece} has a solid or clearance that needs {checks} checks: it can need up to {most}, \
+                 with a larger step"
             ),
             Error::NotFinite { name, number } => {
                 write!(f, "the point attribute {name} is not finite for point {number}: a piece cannot stand there")

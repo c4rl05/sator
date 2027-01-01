@@ -298,7 +298,7 @@ fn rails_take_several_pieces_as_far_apart_as_their_clearance_needs() {
     let vases = |along, chance: Field, within| {
         let place = Place { piece: "vase".into(), socket: "base".into(), turns: vec![0.0], weight: 1.0 };
         let rules = vec![Rule { from: "top".into(), along, chance, places: vec![place] }];
-        let growth = Growth { seed: 1, rules, most: 100, generations: 9, retreat: 1, from: None, within };
+        let growth = Growth { seed: 1, rules, most: 100, generations: 9, retreat: 1, from: None, within, step: 0.5 };
         let g = grow(&shelf, &kit, &growth).unwrap();
         let mut x: Vec<f32> = g.positions()[3..].iter().step_by(3).copied().collect();
         x.sort_by(f32::total_cmp);
@@ -318,6 +318,37 @@ fn rails_take_several_pieces_as_far_apart_as_their_clearance_needs() {
     assert!(!some.is_empty() && some.len() < 3);
     let some = vases(Along::Every(2.0), 1.0.into(), Some(Field::random(1, 4).greater(0.5)));
     assert!(!some.is_empty() && some.len() < 3);
+}
+
+#[test]
+fn nothing_thicker_than_the_step_is_missed() {
+    let socket = |name: &str, out| Socket { name: name.into(), at: [0.0; 3], out, up: [0., 1., 0.], length: 0.0 };
+    let solid = |size| vec![Solid { center: [4.0, 0.0, 0.0], size }];
+    let kit = [
+        Piece { name: "wall".into(), sockets: vec![socket("hole", [1., 0., 0.])], ..Default::default() },
+        Piece { name: "pole".into(), solid: solid([8.0, 0.2, 0.2]), sockets: vec![socket("in", [-1., 0., 0.])], ..Default::default() },
+        Piece { name: "light".into(), clearance: solid([8.0, 0.2, 0.2]), sockets: vec![socket("in", [-1., 0., 0.])], ..Default::default() },
+    ];
+    let mut wall = Geometry::from_points(vec![[0.0; 3]]);
+    wall.set_attribute(Level::Point, "name", Attribute::new(1, Values::String(vec!["wall".into()])).unwrap()).unwrap();
+    let added = |piece: &str, step, within: Field| {
+        let place = Place { piece: piece.into(), socket: "in".into(), turns: vec![0.0], weight: 1.0 };
+        let rules = vec![Rule { from: "hole".into(), along: Along::Middle, chance: 1.0.into(), places: vec![place] }];
+        let growth = Growth { seed: 1, rules, most: 9, generations: 1, retreat: 0, from: None, within: Some(within), step };
+        grow(&wall, &kit, &growth).map(|g| g.count(Level::Point) - 1)
+    };
+    let x = || Field::position().component(0);
+    for piece in ["pole", "light"] {
+        // Something 0.5 thick in the way, wherever it is.
+        for i in 0..30 {
+            assert_eq!(added(piece, 0.5, (x() - (0.3 + i as f64 * 0.25)).abs().greater(0.25)).unwrap(), 0, "{piece} {i}");
+        }
+        assert_eq!(added(piece, 0.5, x().less_or_equal(7.9)).unwrap(), 0);
+        // It ends exactly here, which is allowed.
+        assert_eq!(added(piece, 0.5, x().less_or_equal(8.0)).unwrap(), 1);
+    }
+    assert_eq!(added("pole", 0.0, x()).unwrap_err().to_string(), "the step is 0: it has to be a number above 0, such as the width of the thinnest thing to avoid");
+    assert_eq!(added("pole", 0.01, x()).unwrap_err().to_string(), "the piece pole has a solid or clearance that needs 353241 checks: it can need up to 100000, with a larger step");
 }
 
 #[test]
