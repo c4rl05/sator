@@ -1,3 +1,4 @@
+use sator::kit::{Along, Growth, Piece, Place, Rule, Socket, Solid, grow};
 use sator::operations::{delete, grid, set_attribute};
 use sator::{Attribute, Error, Field, Geometry, Holds, Level, Values, math};
 
@@ -229,7 +230,7 @@ fn mistakes_are_reported() {
         (get(Field::noise([0.0; 4], 1)), "the position of a noise has size 4: it has to be 1, 2 or 3"),
         (get(Field::random(0, 1)), "a random field needs at least one number"),
         (get(p().component(3)), "there is no component 3: the field has size 3, and components count from 0"),
-        (delete(&g, Level::Point, &p()).unwrap_err(), "the field that selects what to delete has size 3: it has to be 1, such as one component or the length"),
+        (delete(&g, Level::Point, &p()).unwrap_err(), "the field that selects elements has size 3: it has to be 1, such as one component or the length"),
         (delete(&g, Level::Detail, &0.0.into()).unwrap_err(), "delete does not work on the detail level: it has to be point or primitive"),
         (other.add_primitive(&[9], true).unwrap_err(), "there is no point 9: the point level has 4 elements, counting from 0"),
         (other.set_attribute(Level::Point, "name", text(3)).unwrap_err(), "name is for 3 elements, and the point level has 4"),
@@ -250,6 +251,94 @@ fn mistakes_are_reported() {
         available: vec![],
     };
     assert_eq!(set(Level::Primitive, "out", p()), missing);
+}
+
+#[test]
+fn a_structure_grows_without_overlaps_and_stays_inside() {
+    let p = |axis| Field::position().component(axis).abs();
+    let growth = Growth { within: Some(p(0).max(p(1)).max(p(2)).less_or_equal(5.0)), ..checksum::growth() };
+    let pipes = grow(&checksum::start(), &checksum::pipes(), &growth).unwrap();
+    let count = pipes.count(Level::Point);
+    assert_eq!(count, 201);
+    let stopped = grow(&checksum::start(), &checksum::pipes(), &Growth { retreat: 0, ..growth.clone() }).unwrap();
+    assert!(stopped.count(Level::Point) < count);
+    let (at, orient) = (pipes.positions(), pipes.attribute(Level::Point, "orient").unwrap().floats().unwrap());
+    // Every pipe is a cell of a lattice, so two in the same one would overlap.
+    let mut cells: Vec<[i32; 3]> = at.chunks(3).zip(orient.chunks(4)).map(|(at, q)| {
+        assert!((q.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() < 1e-5);
+        // Its middle is half a unit along its own X.
+        let along = [1.0 - 2.0 * (q[1] * q[1] + q[2] * q[2]), 2.0 * (q[0] * q[1] + q[2] * q[3]), 2.0 * (q[0] * q[2] - q[1] * q[3])];
+        std::array::from_fn(|i| ((at[i] + along[i] * 0.5) * 2.0).round() as i32)
+    }).collect();
+    assert!(cells.iter().flatten().all(|x| x.abs() <= 10));
+    cells.sort();
+    cells.dedup();
+    assert_eq!(cells.len(), count);
+    // Another seed is another structure, and no more than asked for.
+    let other = grow(&checksum::start(), &checksum::pipes(), &Growth { seed: 2, most: 20, ..growth }).unwrap();
+    assert_eq!(other.count(Level::Point), 21);
+    assert_ne!(other.positions()[..60], at[..60]);
+}
+
+#[test]
+fn rails_take_several_pieces_as_far_apart_as_their_clearance_needs() {
+    let socket = |name: &str, out, up, length| Socket { name: name.into(), at: [0.0; 3], out, up, length };
+    let solid = |size| Solid { center: [0.0; 3], size };
+    let kit = [
+        Piece { name: "shelf".into(), solid: vec![], sockets: vec![socket("top", [0., 1., 0.], [0., 0., -1.], 4.0)], ..Default::default() },
+        Piece {
+            name: "vase".into(),
+            solid: vec![solid([0.1; 3])],
+            clearance: vec![solid([1.5; 3])],
+            sockets: vec![socket("base", [0., -1., 0.], [0., 0., -1.], 0.0)],
+        },
+    ];
+    let mut shelf = Geometry::from_points(vec![[10.0, 0.0, 0.0]]);
+    shelf.set_attribute(Level::Point, "name", Attribute::new(1, Values::String(vec!["shelf".into()])).unwrap()).unwrap();
+    let vases = |along, chance, within| {
+        let place = Place { piece: "vase".into(), socket: "base".into(), turns: vec![0.0], weight: 1.0 };
+        let rules = vec![Rule { from: "top".into(), along, chance, places: vec![place] }];
+        let growth = Growth { seed: 1, rules, most: 100, generations: 9, retreat: 1, from: None, within };
+        let g = grow(&shelf, &kit, &growth).unwrap();
+        let mut x: Vec<f32> = g.positions()[3..].iter().step_by(3).copied().collect();
+        x.sort_by(f32::total_cmp);
+        x
+    };
+    assert_eq!(vases(Along::Middle, 1.0, None), [10.0]);
+    assert_eq!(vases(Along::Every(2.0), 1.0, None), [8.0, 10.0, 12.0]);
+    assert!(vases(Along::Every(2.0), 0.0, None).is_empty());
+    assert!(vases(Along::Random(50), 1.0, None).windows(2).all(|x| x[1] - x[0] > 1.4999));
+    let out = |axis| Some(Field::attribute("N").component(axis).greater(0.5));
+    assert_eq!((vases(Along::Middle, 1.0, out(1)).len(), vases(Along::Middle, 1.0, out(0)).len()), (1, 0));
+}
+
+#[test]
+fn only_the_chosen_pieces_grow() {
+    let growth = Growth { generations: 1, ..checksum::growth() };
+    let one = grow(&checksum::start(), &checksum::pipes(), &growth).unwrap();
+    assert_eq!(one.count(Level::Point), 3);
+    let from = |n: f64| Growth { from: Some(Field::Number.greater_or_equal(n)), ..growth.clone() };
+    assert_eq!(grow(&one, &checksum::pipes(), &from(1.0)).unwrap().count(Level::Point), 5);
+    assert_eq!(grow(&one, &checksum::pipes(), &from(3.0)).unwrap(), one);
+}
+
+#[test]
+fn mistakes_in_a_kit_are_reported() {
+    let (start, kit, growth) = (checksum::start(), checksum::pipes(), checksum::growth());
+    let wrong = |change: &dyn Fn(&mut Geometry, &mut Vec<Piece>, &mut Growth)| {
+        let (mut start, mut kit, mut growth) = (start.clone(), kit.clone(), growth.clone());
+        change(&mut start, &mut kit, &mut growth);
+        grow(&start, &kit, &growth).unwrap_err().to_string()
+    };
+    assert_eq!(wrong(&|_, _, g| g.rules[0].places[0].piece = "tube".into()), "there is no piece named tube: the kit has cross, straight, elbow");
+    assert_eq!(wrong(&|_, _, g| g.rules[0].places[0].socket = "out".into()), "the piece straight has no socket named out: it has in, end");
+    assert_eq!(wrong(&|_, _, g| g.rules[0].from = "side".into()), "no piece of the kit has a socket named side: they have end, in");
+    assert_eq!(wrong(&|_, _, g| g.rules[0].along = Along::Every(0.0)), "the distance between pieces along a rail is 0: it has to be above 0");
+    assert_eq!(wrong(&|_, k, _| k[1].sockets[0].up = [-2.0, 0.0, 0.0]), "the socket in of the piece straight has no direction: out and up cannot be 0 or parallel");
+    assert_eq!(wrong(&|_, _, g| g.within = Some(Field::position())), "the field that selects elements has size 3: it has to be 1, such as one component or the length");
+    assert!(wrong(&|s, _, _| *s = Geometry::from_points(vec![[0.0; 3]])).starts_with("the points do not say which piece they are"));
+    let turned = Attribute::new(3, Values::Float(vec![0.0; 3])).unwrap();
+    assert_eq!(wrong(&|s, _, _| s.set_attribute(Level::Point, "orient", turned.clone()).unwrap()), "the point attribute orient has to hold floats with size 4, and this holds floats with size 3");
 }
 
 /// The same number as the WebAssembly build. See `scripts/determinism.mjs`.

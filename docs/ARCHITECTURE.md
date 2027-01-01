@@ -119,6 +119,20 @@ This keeps the number of operations low. A tunnel, a checker pattern and a twist
 
 A field reads attributes from the level it is evaluated on. Reading from another level requires promotion first, as in Houdini. Blender converts between levels automatically, and Sator does not.
 
+## Kits
+
+Some structures are made of pieces that join: pipes, scaffolds, fences, tracks. A kit describes the pieces, and `grow` joins them.
+
+- A **piece** has solids, which are the boxes it fills, a clearance, which has to stay empty, and sockets. How it looks is up to the application.
+- A **socket** is where pieces join: one place, or a rail where they can join anywhere. Two joined sockets look at each other.
+- A **rule** says what can join the sockets of one name, how it can be turned, and how often.
+
+In the geometry each piece is a point, with `name`, `P` and `orient`. So a structure can start from points made in any other way, and anything that works on points works on the result.
+
+Pieces never overlap. A field decides where they can be, so a box to stay inside or a path to keep clear need no options of their own. When a piece leads nowhere, it can be taken back to try another way.
+
+Growing in several steps gives each one its own rules: first the trunks, then branches from their sides, then what hangs from all of them.
+
 ## Errors
 
 Errors are part of the API. For an agent, they are often the only way to find out what went wrong, so each one:
@@ -164,6 +178,10 @@ Work done on a GPU is outside this guarantee.
 - Fields: attributes, math, noise and randomness
 - Operations: create a grid of points, delete by field, set an attribute from a field
 - Primitives: polygons, closed and open
+
+Added since:
+
+- [Kits](#kits), to grow structures from pieces
 
 Everything else waits until it is asked for, including other kinds of primitive.
 

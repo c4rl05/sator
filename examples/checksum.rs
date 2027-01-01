@@ -1,10 +1,37 @@
 //! Reduces a varied piece of geometry to one number, to compare platforms bit for bit.
 
 use sator::operations::{delete, grid, set_attribute};
-use sator::{Field, Level};
+use sator::kit::{Along, Growth, Piece, Place, Rule, Socket, Solid, grow};
+use sator::{Attribute, Field, Geometry, Level, Values};
 
 #[allow(dead_code)]
-pub const EXPECTED: u32 = 2898769704;
+pub const EXPECTED: u32 = 1534645790;
+
+/// Pipes one unit long, that go on or turn.
+pub fn pipes() -> Vec<Piece> {
+    let socket = |name: &str, at, out, up| Socket { name: name.into(), at, out, up, length: 0.0 };
+    let piece = |name: &str, sockets| {
+        let solid = vec![Solid { center: [0.5, 0.0, 0.0], size: [1.0, 1.0, 1.0] }];
+        Piece { name: name.into(), solid, clearance: vec![], sockets }
+    };
+    let up = [0.0, 1.0, 0.0];
+    let (start, end) = (socket("in", [0.0; 3], [-1.0, 0.0, 0.0], up), socket("end", [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], up));
+    let (side, other) = (socket("end", [0.5, 0.0, 0.5], [0.0, 0.0, 1.0], up), socket("end", [0.5, 0.0, -0.5], [0.0, 0.0, -1.0], up));
+    vec![piece("cross", vec![side.clone(), other]), piece("straight", vec![start.clone(), end]), piece("elbow", vec![start, side])]
+}
+
+pub fn start() -> Geometry {
+    let mut start = Geometry::from_points(vec![[-0.5, 0.0, 0.0]]);
+    start.set_attribute(Level::Point, "name", Attribute::new(1, Values::String(vec!["cross".into()])).unwrap()).unwrap();
+    start
+}
+
+pub fn growth() -> Growth {
+    let place = |piece: &str, turns: &[f64], weight| Place { piece: piece.into(), socket: "in".into(), turns: turns.to_vec(), weight };
+    let places = vec![place("straight", &[0.0], 1.0), place("elbow", &[0.0, 90.0, 180.0, 270.0], 1.0)];
+    let rules = vec![Rule { from: "end".into(), along: Along::Middle, chance: 1.0, places }];
+    Growth { seed: 1, rules, most: 200, generations: 1000, retreat: 3, from: None, within: None }
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn checksum() -> u32 {
@@ -25,6 +52,12 @@ pub extern "C" fn checksum() -> u32 {
         for value in g.attribute(Level::Point, name).unwrap().floats().unwrap() {
             sum = (sum ^ value.to_bits()).wrapping_mul(0x0100_0193).rotate_left(5);
         }
+    }
+    // The same pipes, turned so that their numbers are not whole.
+    let start = set(start(), "orient", Field::vector([0.1.into(), 0.2.into(), 0.3.into(), 0.9.into()]));
+    let pipes = grow(&start, &pipes(), &growth()).unwrap();
+    for value in ["P", "orient"].iter().flat_map(|name| pipes.attribute(Level::Point, name).unwrap().floats().unwrap()) {
+        sum = (sum ^ value.to_bits()).wrapping_mul(0x0100_0193).rotate_left(5);
     }
     sum
 }

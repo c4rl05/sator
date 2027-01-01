@@ -29,7 +29,7 @@ pub enum Error {
     ConditionSize { size: usize, values: usize },
     /// The position of a noise, with more than 3 numbers.
     NoisePositionSize { size: usize },
-    /// The field that selects what to delete, with more than one number.
+    /// A field that selects elements, with more than one number.
     SelectionSize { size: usize },
     /// A constant, random or vector field without numbers.
     EmptyField { field: &'static str },
@@ -53,6 +53,18 @@ pub enum Error {
     DefaultType { expected: Holds, found: Holds },
     /// A default with another size than the attribute.
     DefaultSize { size: usize, found: usize },
+    /// A piece that is not in the kit.
+    MissingPiece { name: String, available: Vec<String> },
+    /// A socket that a piece, or any piece of the kit, does not have.
+    MissingSocket { name: String, piece: Option<String>, available: Vec<String> },
+    /// A socket with directions that do not make a frame.
+    SocketDirections { piece: String, socket: String },
+    /// Points that do not say which piece they are.
+    UnnamedPieces,
+    /// The point attribute `orient` with anything but 4 floats.
+    InvalidOrient { size: usize, holds: Holds },
+    /// A distance between pieces that is not above 0.
+    InvalidDistance { value: f64 },
 }
 
 /// What the values of an attribute are.
@@ -129,7 +141,7 @@ impl fmt::Display for Error {
             }
             Error::SelectionSize { size } => write!(
                 f,
-                "the field that selects what to delete has size {size}: it has to be 1, such as one component or the length"
+                "the field that selects elements has size {size}: it has to be 1, such as one component or the length"
             ),
             Error::EmptyField { field } => write!(f, "a {field} field needs at least one number"),
             Error::MissingComponent { index, size } => {
@@ -161,8 +173,35 @@ impl fmt::Display for Error {
             Error::DefaultSize { size, found } => {
                 write!(f, "the default has size {found} and the attribute has size {size}: they have to be the same")
             }
+            Error::MissingPiece { name, available } => {
+                write!(f, "there is no piece named {name}: the kit has {}", list(available))
+            }
+            Error::MissingSocket { name, piece: Some(piece), available } => {
+                write!(f, "the piece {piece} has no socket named {name}: it has {}", list(available))
+            }
+            Error::MissingSocket { name, piece: None, available } => {
+                write!(f, "no piece of the kit has a socket named {name}: they have {}", list(available))
+            }
+            Error::SocketDirections { piece, socket } => write!(
+                f,
+                "the socket {socket} of the piece {piece} has no direction: out and up cannot be 0 or parallel"
+            ),
+            Error::UnnamedPieces => f.write_str(
+                "the points do not say which piece they are: they need a point attribute name that holds text with size 1",
+            ),
+            Error::InvalidOrient { size, holds } => write!(
+                f,
+                "the point attribute orient has to hold floats with size 4, and this holds {holds} with size {size}"
+            ),
+            Error::InvalidDistance { value } => {
+                write!(f, "the distance between pieces along a rail is {value}: it has to be above 0")
+            }
         }
     }
+}
+
+fn list(names: &[String]) -> String {
+    if names.is_empty() { "none".into() } else { names.join(", ") }
 }
 
 impl std::error::Error for Error {}

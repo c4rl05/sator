@@ -77,6 +77,20 @@ impl Geometry {
         geometry
     }
 
+    /// Adds points at the end. They get the default of each attribute.
+    pub fn add_points(&mut self, positions: &[[f32; 3]]) {
+        let first = self.point_count;
+        self.point_count += positions.len();
+        self.attributes[0].values_mut().for_each(|attribute| *attribute = attribute.extended(positions.len()));
+        self.groups[0].values_mut().for_each(|group| Arc::make_mut(group).resize(self.point_count, false));
+        let mut all = self.positions()[..first * 3].to_vec();
+        all.extend_from_slice(positions.as_flattened());
+        let old = &self.attributes[0]["P"];
+        let position = Attribute::new(3, Values::Float(all)).and_then(|new| new.with_default(old.default().clone()));
+        let position = position.expect("positions have 3 numbers").with_meaning(old.meaning());
+        self.attributes[0].insert("P".into(), position);
+    }
+
     /// Adds a primitive that connects existing points, and returns its number. New elements
     /// get the default of each attribute.
     pub fn add_primitive(&mut self, points: &[u32], closed: bool) -> Result<usize, Error> {

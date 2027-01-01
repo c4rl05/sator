@@ -7,6 +7,7 @@ mod attribute;
 mod error;
 mod field;
 mod geometry;
+pub mod kit;
 pub mod math;
 pub mod operations;
 
