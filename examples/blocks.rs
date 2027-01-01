@@ -3,7 +3,7 @@
 //! A block depends only on the seed and its number, so blocks can be built in any order, and
 //! again at any time. Run it with `cargo run --release --example blocks`.
 
-use sator::kit::{Along, Growth, Hanging, Piece, Place, Rule, Socket, Solid, grow, hang};
+use sator::kit::{Along, Choice, Growth, Hanging, Piece, Rule, Socket, Solid, Within, grow, hang};
 use sator::operations::{delete, grid, set_attribute};
 use sator::{Attribute, Error, Field, Geometry, Level, Values, math};
 
@@ -54,11 +54,12 @@ pub fn origin(block: [i32; 3]) -> [f64; 3] {
 }
 
 /// What stays in a block never meets what is in another, and leaves the path clear.
-fn within(number: [i32; 3]) -> Field {
+fn within(number: [i32; 3]) -> Within {
     let p = |axis| Field::position().component(axis).abs();
     let inside = p(0).max(p(1)).max(p(2)).less_or_equal(SIDE * 0.5);
     let world = || Field::position() + origin(number);
-    inside * Field::vector([world().component(0), world().component(1)]).length().greater_or_equal(CLEAR)
+    let clear = Field::vector([world().component(0), world().component(1)]).length().greater_or_equal(CLEAR);
+    Within { field: inside * clear, step: 0.5 }
 }
 
 /// The pieces of one block. Positions count from the middle of the block, so they are as precise
@@ -109,7 +110,7 @@ pub fn block(seed: u32, block: [i32; 3]) -> Result<Geometry, Error> {
         from: from.into(),
         along,
         chance,
-        places: vec![Place { piece: piece.into(), socket: "base".into(), turns: vec![0.0, 90.0], weight: 1.0 }],
+        choices: vec![Choice { piece: piece.into(), socket: "base".into(), turns: vec![0.0, 90.0], weight: 1.0 }],
     };
     let growth = |pass: u32, generations, rules| Growth {
         seed: math::hash(&[seed, pass, block[0] as u32, block[1] as u32, block[2] as u32]),
@@ -119,7 +120,6 @@ pub fn block(seed: u32, block: [i32; 3]) -> Result<Geometry, Error> {
         retreat: 0,
         from: None,
         within: Some(within(block)),
-        step: 0.5,
         inherit: vec!["run".into()],
     };
     let branches = vec![rule("side", Along::Random(1), density.clone(), "branch"), rule("end", Along::Middle, 0.5.into(), "branch")];
@@ -141,7 +141,6 @@ pub fn cables(seed: u32, number: [i32; 3], pieces: &Geometry) -> Result<Geometry
         most: 2,
         apart: Some("run".into()),
         within: Some(within(number)),
-        step: 0.5,
         segments: 12,
     };
     hang(pieces, &kit(), &hanging)

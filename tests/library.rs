@@ -1,4 +1,4 @@
-use sator::kit::{Along, Growth, Hanging, Piece, Place, Rule, Socket, Solid, grow, hang};
+use sator::kit::{Along, Choice, Growth, Hanging, Piece, Rule, Socket, Solid, Within, grow, hang};
 use sator::operations::{Transform, copy_named_to_points, copy_to_points, delete, grid, merge, set_attribute, transform};
 use sator::{Attribute, Error, Field, Geometry, Holds, Level, Meaning, Values, math};
 
@@ -426,7 +426,7 @@ fn copies_take_the_attributes_of_their_points() {
 #[test]
 fn a_structure_grows_without_overlaps_and_stays_inside() {
     let p = |axis| Field::position().component(axis).abs();
-    let growth = Growth { within: Some(p(0).max(p(1)).max(p(2)).less_or_equal(5.0)), ..checksum::growth() };
+    let growth = Growth { within: Some(Within { field: p(0).max(p(1)).max(p(2)).less_or_equal(5.0), step: 0.5 }), ..checksum::growth() };
     let pipes = grow(&checksum::start(), &checksum::pipes(), &growth).unwrap();
     let count = pipes.count(Level::Point);
     assert_eq!(count, 201);
@@ -464,10 +464,11 @@ fn rails_take_several_pieces_as_far_apart_as_their_clearance_needs() {
         },
     ];
     let shelf = named(&[([10.0, 0.0, 0.0], "shelf")]);
-    let vases = |along, chance: Field, within| {
-        let place = Place { piece: "vase".into(), socket: "base".into(), turns: vec![0.0], weight: 1.0 };
-        let rules = vec![Rule { from: "top".into(), along, chance, places: vec![place] }];
-        let growth = Growth { seed: 1, rules, most: 100, generations: 9, retreat: 1, from: None, within, step: 0.5, inherit: vec![] };
+    let vases = |along, chance: Field, within: Option<Field>| {
+        let choice = Choice { piece: "vase".into(), socket: "base".into(), turns: vec![0.0], weight: 1.0 };
+        let rules = vec![Rule { from: "top".into(), along, chance, choices: vec![choice] }];
+        let within = within.map(|field| Within { field, step: 0.5 });
+        let growth = Growth { seed: 1, rules, most: 100, generations: 9, retreat: 1, from: None, within, inherit: vec![] };
         let g = grow(&shelf, &kit, &growth).unwrap();
         let mut x: Vec<f32> = g.positions()[3..].iter().step_by(3).copied().collect();
         x.sort_by(f32::total_cmp);
@@ -500,9 +501,9 @@ fn nothing_thicker_than_the_step_is_missed() {
     ];
     let wall = named(&[([0.0; 3], "wall")]);
     let added = |piece: &str, step, within: Field| {
-        let place = Place { piece: piece.into(), socket: "in".into(), turns: vec![0.0], weight: 1.0 };
-        let rules = vec![Rule { from: "hole".into(), along: Along::Middle, chance: 1.0.into(), places: vec![place] }];
-        let growth = Growth { seed: 1, rules, most: 9, generations: 1, retreat: 0, from: None, within: Some(within), step, inherit: vec![] };
+        let choice = Choice { piece: piece.into(), socket: "in".into(), turns: vec![0.0], weight: 1.0 };
+        let rules = vec![Rule { from: "hole".into(), along: Along::Middle, chance: 1.0.into(), choices: vec![choice] }];
+        let growth = Growth { seed: 1, rules, most: 9, generations: 1, retreat: 0, from: None, within: Some(Within { field: within, step }), inherit: vec![] };
         grow(&wall, &kit, &growth).map(|g| g.count(Level::Point) - 1)
     };
     let x = || Field::position().component(0);
@@ -515,7 +516,7 @@ fn nothing_thicker_than_the_step_is_missed() {
         // It ends exactly here, which is allowed.
         assert_eq!(added(piece, 0.5, x().less_or_equal(8.0)).unwrap(), 1);
     }
-    assert_eq!(added("pole", 0.0, x()).unwrap_err().to_string(), "the step is 0: it has to be a number above 0, such as the width of the thinnest thing to avoid");
+    assert_eq!(added("pole", 0.0, x()).unwrap_err().to_string(), "the step of within is 0: it has to be a number above 0");
     assert_eq!(added("pole", 0.01, x()).unwrap_err().to_string(), "the piece pole has a solid or clearance that needs 353241 checks: it can need up to 100000, with a larger step");
 }
 
@@ -557,24 +558,24 @@ fn mistakes_in_a_kit_are_reported() {
         change(&mut start, &mut kit, &mut growth);
         grow(&start, &kit, &growth).unwrap_err().to_string()
     };
-    assert_eq!(wrong(&|_, _, g| g.rules[0].places[0].piece = "tube".into()), "there is no piece named tube: the kit has cross, straight, elbow");
-    assert_eq!(wrong(&|_, _, g| g.rules[0].places[0].socket = "out".into()), "the piece straight has no socket named out: it has in, end");
+    assert_eq!(wrong(&|_, _, g| g.rules[0].choices[0].piece = "tube".into()), "there is no piece named tube: the kit has cross, straight, elbow");
+    assert_eq!(wrong(&|_, _, g| g.rules[0].choices[0].socket = "out".into()), "the piece straight has no socket named out: it has in, end");
     assert_eq!(wrong(&|_, _, g| g.rules[0].from = "side".into()), "no piece of the kit has a socket named side: they have end, in");
-    assert_eq!(wrong(&|_, _, g| g.rules[0].along = Along::Every(0.0)), "the distance between pieces along a rail is 0: it has to be a number above 0");
+    assert_eq!(wrong(&|_, _, g| g.rules[0].along = Along::Every(0.0)), "the distance along a rail is 0: it has to be a number above 0");
     assert_eq!(wrong(&|_, k, _| k[1].sockets[0].up = [-2.0, 0.0, 0.0]), "the socket in of the piece straight has no direction: out and up cannot be 0 or parallel");
-    assert_eq!(wrong(&|_, _, g| g.within = Some(Field::position())), "the field that selects elements has size 3: it has to be 1, such as one component or the length");
+    assert_eq!(wrong(&|_, _, g| g.within = Some(Within { field: Field::position(), step: 0.5 })), "the field that selects elements has size 3: it has to be 1, such as one component or the length");
     assert!(wrong(&|s, _, _| *s = Geometry::from_points(vec![[0.0; 3]])).starts_with("the points do not say what stands there"));
-    assert_eq!(wrong(&|_, _, g| g.rules[0].along = Along::Every(f64::INFINITY)), "the distance between pieces along a rail is inf: it has to be a number above 0");
+    assert_eq!(wrong(&|_, _, g| g.rules[0].along = Along::Every(f64::INFINITY)), "the distance along a rail is inf: it has to be a number above 0");
     let crowded = |along| wrong(&|_, k, g| { k[1].sockets[1].length = 4.0; g.rules[0].along = along });
     assert_eq!(crowded(Along::Every(1e-6)), "end gets 4000001 places along a rail: it can have up to 10000, with a larger distance or a smaller number");
     assert_eq!(crowded(Along::Random(10001)), "end gets 10001 places along a rail: it can have up to 10000, with a larger distance or a smaller number");
-    assert_eq!(wrong(&|_, k, _| k.push(k[1].clone())), "the kit has more than one piece named straight: each one needs its own name");
-    assert_eq!(wrong(&|_, _, g| g.rules.push(g.rules[0].clone())), "there is more than one rule for end: put all its places in the same one");
+    assert_eq!(wrong(&|_, k, _| k.push(k[1].clone())), "there is more than one piece named straight: each one needs its own name");
+    assert_eq!(wrong(&|_, _, g| g.rules.push(g.rules[0].clone())), "there is more than one rule for end: put all its choices in the same one");
     assert_eq!(wrong(&|_, k, _| k[1].solid[0].size[1] = -1.0), "the piece straight has a solid or clearance with size [1.0, -1.0, 1.0]: its center and size have to be finite, and no size below 0");
     assert_eq!(wrong(&|_, k, _| k[1].sockets[0].length = -1.0), "the socket in of the piece straight has length -1: its place and length have to be finite, and the length 0 or more");
-    assert_eq!(wrong(&|_, _, g| g.rules[0].places[0].turns.clear()), "the place for the piece straight has no turns: it needs at least one, such as 0");
-    assert_eq!(wrong(&|_, _, g| g.rules[0].places[0].turns[0] = f64::NAN), "the place for the piece straight has the turn NaN: it has to be a finite number of degrees");
-    assert_eq!(wrong(&|_, _, g| g.rules[0].places[0].weight = -1.0), "the place for the piece straight has the weight -1: it has to be finite, and 0 or more");
+    assert_eq!(wrong(&|_, _, g| g.rules[0].choices[0].turns.clear()), "the choice of the piece straight has no turns: it needs at least one, such as 0");
+    assert_eq!(wrong(&|_, _, g| g.rules[0].choices[0].turns[0] = f64::NAN), "the choice of the piece straight has the turn NaN: it has to be a finite number of degrees");
+    assert_eq!(wrong(&|_, _, g| g.rules[0].choices[0].weight = -1.0), "the choice of the piece straight has the weight -1: it has to be finite, and 0 or more");
     assert_eq!(wrong(&|_, _, g| g.rules[0].chance = f64::NAN.into()), "the chance for end is NaN at [0.0, 0.0, 0.5]: it has to be a number, usually from 0 to 1");
     assert_eq!(wrong(&|_, _, g| g.rules[0].chance = Field::position()), "the chance for end has size 3: it has to be 1, such as one component or the length");
     assert_eq!(wrong(&|_, _, g| g.rules[0].chance = Field::attribute("v")), "there is no point attribute named v: the point level has N, P, id");
@@ -707,7 +708,6 @@ fn hanging() -> Hanging {
         most: 2,
         apart: None,
         within: None,
-        step: 0.2,
         segments: 16,
     }
 }
@@ -754,8 +754,8 @@ fn a_line_is_not_made_through_anything() {
     assert_eq!(count(&[], &|h| h.from = "top".into()), 0);
     assert_eq!(count(&[], &|h| (h.from, h.slack) = ("top".into(), [0.0; 2])), 1);
     let z = || Field::position().component(2);
-    assert_eq!(count(&[], &|h| h.within = Some(z().less_or_equal(0.021))), 1);
-    assert_eq!(count(&[], &|h| h.within = Some(z().less_or_equal(0.019))), 0);
+    assert_eq!(count(&[], &|h| h.within = Some(Within { field: z().less_or_equal(0.021), step: 0.2 })), 1);
+    assert_eq!(count(&[], &|h| h.within = Some(Within { field: z().less_or_equal(0.019), step: 0.2 })), 0);
     assert_eq!(count(&[], &|h| h.distance = [1.0, 3.7]), 0);
     assert_eq!(count(&[], &|h| h.chance = 0.0.into()), 0);
 }
@@ -810,8 +810,8 @@ fn mistakes_in_what_hangs_are_reported() {
     assert_eq!(wrong(&|h| h.radius = 0.0), "the radius is 0: it has to be a number above 0");
     assert_eq!(wrong(&|h| h.segments = 1), "a line cannot have 1 segments: it has to be from 2 to 1000");
     assert_eq!(wrong(&|h| h.apart = Some("run".into())), "there is no point attribute named run: the point level has P, name");
-    assert_eq!(wrong(&|h| (h.within, h.step) = (Some(1.0.into()), 1e-6)), "the longest line needs 5500000 checks: it can need up to 100000, with a larger step");
-    assert_eq!(wrong(&|h| h.within = Some(Field::attribute("N"))), "there is no point attribute named N: the point level has P, id");
+    assert_eq!(wrong(&|h| h.within = Some(Within { field: 1.0.into(), step: 1e-6 })), "the longest line needs 5500000 checks: it can need up to 100000, with a larger step");
+    assert_eq!(wrong(&|h| h.within = Some(Within { field: Field::attribute("N"), step: 0.2 })), "there is no point attribute named N: the point level has P, id");
 }
 
 #[test]

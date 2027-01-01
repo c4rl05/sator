@@ -53,9 +53,9 @@ pub struct Piece {
     pub sockets: Vec<Socket>,
 }
 
-/// A piece to join, by one of its sockets.
+/// A piece that a rule can choose, and how it joins.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Place {
+pub struct Choice {
     pub piece: String,
     /// The first socket of the piece with this name.
     pub socket: String,
@@ -86,7 +86,18 @@ pub struct Rule {
     /// too, and then it is another number at each place.
     pub chance: Field,
     /// Tried in random order until one fits.
-    pub places: Vec<Place>,
+    pub choices: Vec<Choice>,
+}
+
+/// Where things can be.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Within {
+    /// Not 0 where they can be. It can read the position, `P`.
+    pub field: Field,
+    /// The most distance between the points where the field is checked. A smaller one is slower.
+    /// Something to avoid that is thinner than this can be missed, and a corner or a round shape
+    /// can be cut by a part of it. So it is usually the width of the thinnest thing to avoid.
+    pub step: f64,
 }
 
 /// How a structure grows.
@@ -105,15 +116,10 @@ pub struct Growth {
     pub retreat: u32,
     /// The pieces to grow from, as a field on points that is not 0. All of them if there is none.
     pub from: Option<Field>,
-    /// Where pieces can be, as a field that is not 0. It is checked at points all over each solid
-    /// and clearance, and has to hold at every one. It can read their position, `P`, and `N`, which
-    /// is where the piece leaves the one it joins. If it is random, each place gets one number for
-    /// the whole piece.
-    pub within: Option<Field>,
-    /// The most distance between the points where `within` is checked, along each side of a solid.
-    /// A smaller one is slower. Something to avoid that is thinner than this can be missed, and a
-    /// corner or a round shape can be cut by a part of it.
-    pub step: f64,
+    /// Where pieces can be, or anywhere if there is none. It is checked all over each solid and
+    /// clearance, and has to hold at every point. It can also read `N`, which is where the piece
+    /// leaves the one it joins. If it is random, each place gets one number for the whole piece.
+    pub within: Option<Within>,
     /// The names of point attributes that a new piece takes from the one it joins, such as the
     /// number of its structure. The others get their default.
     pub inherit: Vec<String>,
@@ -165,7 +171,7 @@ struct Joints<'a> {
 }
 
 /// A way to join a piece, ready to try.
-struct Choice {
+struct Way {
     piece: usize,
     /// The socket it joins with.
     frame: Pose,
@@ -190,7 +196,7 @@ struct Standing {
     pose: Pose,
     /// What its randomness follows: its `id`, or its number if there are none.
     id: u32,
-    /// Where it joined, and how many choices have been tried there. None if it was there before.
+    /// Where it joined, and how many ways have been tried there. None if it was there before.
     joined: Option<(Spot, usize)>,
     carries: usize,
     is_gone: bool,
@@ -258,18 +264,18 @@ impl Structure<'_> {
         (at, up, out)
     }
 
-    /// Joins the first choice that fits, after those that were tried. Returns its number.
-    fn join(&mut self, spot: Spot, tried: usize, growth: &Growth, choices: &[Vec<Choice>]) -> Result<Option<usize>, Error> {
+    /// Joins in the first way that fits, after those that were tried. Returns its number.
+    fn join(&mut self, spot: Spot, tried: usize, growth: &Growth, ways: &[Vec<Way>]) -> Result<Option<usize>, Error> {
         let (at, up, out) = self.place(spot);
-        for (i, choice) in shuffled(&choices[spot.rule], spot.seed).enumerate().skip(tried) {
-            let pose = joined(at, up, out, choice);
-            let added = blocks(&self.kit[choice.piece], &pose);
+        for (i, way) in shuffled(&ways[spot.rule], spot.seed).enumerate().skip(tried) {
+            let pose = joined(at, up, out, way);
+            let added = blocks(&self.kit[way.piece], &pose);
             if added.iter().any(|a| self.filled.iter().any(|(_, b)| a.overlaps(b, TOUCH)))
                 || !is_within(growth, &added, out, spot.seed as i32)?
             {
                 continue;
             }
-            let (number, piece) = (self.standing.len(), choice.piece);
+            let (number, piece) = (self.standing.len(), way.piece);
             let id = match &mut self.ids {
                 Some(ids) => {
                     let mut id = math::hash(&[spot.seed, 3]);
@@ -291,7 +297,7 @@ impl Structure<'_> {
 
     /// Takes back a piece that leads nowhere, and those before it if needed, until another way is
     /// found. Leaves them if there is none.
-    fn retreat(&mut self, mut end: usize, growth: &Growth, choices: &[Vec<Choice>]) -> Result<Option<usize>, Error> {
+    fn retreat(&mut self, mut end: usize, growth: &Growth, ways: &[Vec<Way>]) -> Result<Option<usize>, Error> {
         let mut gone = Vec::new();
         for _ in 0..growth.retreat {
             let Some((spot, tried)) = self.standing[end].joined.filter(|_| self.standing[end].carries == 0) else { break };
@@ -299,7 +305,7 @@ impl Structure<'_> {
             self.standing[spot.end].carries -= 1;
             self.filled.retain(|(number, _)| *number != end);
             gone.push((end, spot));
-            if let Some(other) = self.join(spot, tried, growth, choices)? {
+            if let Some(other) = self.join(spot, tried, growth, ways)? {
                 return Ok(Some(other));
             }
             end = spot.end;
@@ -316,6 +322,9 @@ impl Structure<'_> {
 /// Adds pieces to the sockets of the ones there are, then to the sockets of those, until nothing
 /// else fits. What was there does not change, and cannot overlap either.
 ///
+/// Pieces are turned by `orient` alone. `N`, `up`, `pscale` and the like only matter when shapes are
+/// copied to the points, so a piece with another size there does not fill more here.
+///
 /// With an `id` for each piece, the structure does not depend on the order of the pieces, and the
 /// new ones get an `id` too.
 pub fn grow(geometry: &Geometry, kit: &[Piece], growth: &Growth) -> Result<Geometry, Error> {
@@ -326,8 +335,8 @@ pub fn grow(geometry: &Geometry, kit: &[Piece], growth: &Growth) -> Result<Geome
         }
         geometry.attribute(Level::Point, name).ok_or_else(|| geometry.missing(name, Level::Point))?;
     }
-    if growth.within.is_some() {
-        check_step(kit, growth.step)?;
+    if let Some(within) = &growth.within {
+        check_step(kit, within.step)?;
     }
     let frames = kit.iter().map(frames).collect::<Result<Vec<_>, _>>()?;
     for (i, rule) in growth.rules.iter().enumerate() {
@@ -337,11 +346,11 @@ pub fn grow(geometry: &Geometry, kit: &[Piece], growth: &Growth) -> Result<Geome
     }
     let joints = growth.rules.iter().map(|rule| Joints { from: &rule.from, along: rule.along, chance: &rule.chance });
     let joints: Vec<Joints> = joints.collect();
-    let choices = growth.rules.iter().zip(&joints).map(|(rule, joints)| {
+    let ways = growth.rules.iter().zip(&joints).map(|(rule, joints)| {
         joints.check(kit)?;
-        choices(rule, kit, &frames)
+        ways(rule, kit, &frames)
     });
-    let choices = choices.collect::<Result<Vec<_>, _>>()?;
+    let ways = ways.collect::<Result<Vec<_>, _>>()?;
     let mut structure = start(geometry, kit, frames)?;
     check_start(&structure)?;
     let first = structure.standing.len();
@@ -359,7 +368,7 @@ pub fn grow(geometry: &Geometry, kit: &[Piece], growth: &Growth) -> Result<Geome
             if added == growth.most {
                 break;
             }
-            if let Some(number) = structure.join(spot, 0, growth, &choices)? {
+            if let Some(number) = structure.join(spot, 0, growth, &ways)? {
                 next.push(number);
                 added += 1;
             }
@@ -367,7 +376,7 @@ pub fn grow(geometry: &Geometry, kit: &[Piece], growth: &Growth) -> Result<Geome
         if growth.retreat > 0 && added < growth.most {
             for &end in &ends {
                 if structure.standing[end].carries == 0 && spots.iter().any(|spot| spot.end == end) {
-                    next.extend(structure.retreat(end, growth, &choices)?);
+                    next.extend(structure.retreat(end, growth, &ways)?);
                 }
             }
             added = structure.standing[first..].iter().filter(|standing| !standing.is_gone).count();
@@ -424,7 +433,7 @@ fn check_kit(kit: &[Piece]) -> Result<(), Error> {
     let finite = |numbers: &[f32]| numbers.iter().all(|x| x.is_finite());
     for (i, piece) in kit.iter().enumerate() {
         if kit[..i].iter().any(|other| other.name == piece.name) {
-            return Err(Error::DuplicatePiece { name: piece.name.clone() });
+            return Err(Error::DuplicateName { kind: "piece", name: piece.name.clone() });
         }
         for solid in piece.solid.iter().chain(&piece.clearance) {
             if !finite(&solid.center) || !finite(&solid.size) || solid.size.iter().any(|&size| size < 0.0) {
@@ -441,7 +450,7 @@ fn check_kit(kit: &[Piece]) -> Result<(), Error> {
 }
 
 fn check_step_size(step: f64) -> Result<(), Error> {
-    if math::is_positive(step) { Ok(()) } else { Err(Error::InvalidStep { value: step }) }
+    if math::is_positive(step) { Ok(()) } else { Err(Error::NotPositive { name: "step of within", value: step }) }
 }
 
 fn check_step(kit: &[Piece], step: f64) -> Result<(), Error> {
@@ -450,7 +459,7 @@ fn check_step(kit: &[Piece], step: f64) -> Result<(), Error> {
         for solid in piece.solid.iter().chain(&piece.clearance) {
             let checks = parts(solid.size.map(|size| f64::from(size) * 0.5), step).iter().map(|parts| parts + 1.0).product();
             if checks > f64::from(MOST_CHECKS) {
-                return Err(Error::TooManyChecks { piece: piece.name.clone(), checks, most: MOST_CHECKS });
+                return Err(Error::TooManyChecks { piece: Some(piece.name.clone()), checks, most: MOST_CHECKS });
             }
         }
     }
@@ -477,18 +486,18 @@ fn check_start(structure: &Structure) -> Result<(), Error> {
 }
 
 /// Where a piece stands when one of its sockets joins another.
-fn joined(at: V3, up: V3, out: V3, choice: &Choice) -> Pose {
-    let angle = choice.turn.to_radians();
+fn joined(at: V3, up: V3, out: V3, way: &Way) -> Pose {
+    let angle = way.turn.to_radians();
     let up = add(scale(up, math::cos(angle)), scale(cross(out, up), math::sin(angle)));
     let out = scale(out, -1.0);
     let to = [cross(up, out), up, out];
-    let from = &choice.frame.axes;
+    let from = &way.frame.axes;
     // From the axes of its socket to those of the other.
     let axes = std::array::from_fn(|i| {
         add(add(scale(to[0], from[0][i]), scale(to[1], from[1][i])), scale(to[2], from[2][i]))
     });
     let turned = Pose { at: [0.0; 3], axes };
-    Pose { at: sub(at, turned.turn(choice.frame.at)), axes }
+    Pose { at: sub(at, turned.turn(way.frame.at)), axes }
 }
 
 /// How many parts each side of a solid is divided into, to check it. The middle is always checked.
@@ -497,12 +506,12 @@ fn parts(half: V3, step: f64) -> V3 {
 }
 
 fn is_within(growth: &Growth, blocks: &[Block], out: V3, id: i32) -> Result<bool, Error> {
-    let Some(field) = &growth.within else { return Ok(true) };
+    let Some(within) = &growth.within else { return Ok(true) };
     let mut points: Vec<V3> = Vec::new();
     for block in blocks {
         // What only touches the limit is within it.
         let half = block.half.map(|half| (half - TOUCH).max(0.0));
-        let parts = parts(block.half, growth.step);
+        let parts = parts(block.half, within.step);
         let along = |k: usize, i: u32| scale(block.axes[k], half[k] * (f64::from(i) / parts[k] * 2.0 - 1.0));
         for z in 0..=parts[2] as u32 {
             for y in 0..=parts[1] as u32 {
@@ -511,7 +520,7 @@ fn is_within(growth: &Growth, blocks: &[Block], out: V3, id: i32) -> Result<bool
             }
         }
     }
-    holds_at(field, &points, Some(out), id)
+    holds_at(&within.field, &points, Some(out), id)
 }
 
 /// Whether a field is not 0 at any of some points. Random numbers are the same at all of them, and
@@ -557,16 +566,16 @@ fn places_along(along: Along, length: f64, seed: &impl Fn(u32) -> u32) -> Vec<f6
     (0..count as u32).map(place).collect()
 }
 
-/// The choices in random order, those with more weight more often first.
-fn shuffled(choices: &[Choice], seed: u32) -> impl Iterator<Item = &Choice> {
-    let mut left: Vec<&Choice> = choices.iter().filter(|choice| choice.weight > 0.0).collect();
+/// The ways in random order, those with more weight more often first.
+fn shuffled(ways: &[Way], seed: u32) -> impl Iterator<Item = &Way> {
+    let mut left: Vec<&Way> = ways.iter().filter(|way| way.weight > 0.0).collect();
     let mut draw = 3;
     std::iter::from_fn(move || {
         draw += 1;
-        let total: f64 = left.iter().map(|choice| choice.weight).sum();
+        let total: f64 = left.iter().map(|way| way.weight).sum();
         let mut at = math::unit(math::hash(&[seed, draw])) * total;
-        let chosen = left.iter().position(|choice| {
-            at -= choice.weight;
+        let chosen = left.iter().position(|way| {
+            at -= way.weight;
             at < 0.0
         });
         let last = left.len().checked_sub(1)?;
@@ -586,7 +595,7 @@ impl Joints<'_> {
         if let Along::Every(distance) = self.along
             && !math::is_positive(distance)
         {
-            return Err(Error::InvalidDistance { value: distance });
+            return Err(Error::NotPositive { name: "distance along a rail", value: distance });
         }
         for socket in sockets().filter(|socket| socket.name == self.from) {
             let places = self.along.count(f64::from(socket.length));
@@ -598,30 +607,31 @@ impl Joints<'_> {
     }
 }
 
-fn choices(rule: &Rule, kit: &[Piece], frames: &[Vec<Pose>]) -> Result<Vec<Choice>, Error> {
-    let mut choices = Vec::new();
-    for place in &rule.places {
-        let piece = number_of(kit, &place.piece)?;
+/// Each choice of a rule, in each of its turns.
+fn ways(rule: &Rule, kit: &[Piece], frames: &[Vec<Pose>]) -> Result<Vec<Way>, Error> {
+    let mut ways = Vec::new();
+    for choice in &rule.choices {
+        let piece = number_of(kit, &choice.piece)?;
         let sockets = &kit[piece].sockets;
-        let socket = sockets.iter().position(|socket| socket.name == place.socket).ok_or_else(|| Error::MissingSocket {
-            name: place.socket.clone(),
-            piece: Some(place.piece.clone()),
+        let socket = sockets.iter().position(|socket| socket.name == choice.socket).ok_or_else(|| Error::MissingSocket {
+            name: choice.socket.clone(),
+            piece: Some(choice.piece.clone()),
             available: sockets.iter().map(|socket| socket.name.clone()).collect(),
         })?;
-        let name = || place.piece.clone();
-        if place.turns.is_empty() {
+        let name = || choice.piece.clone();
+        if choice.turns.is_empty() {
             return Err(Error::NoTurns { piece: name() });
         }
-        if let Some(&value) = place.turns.iter().find(|turn| !turn.is_finite()) {
+        if let Some(&value) = choice.turns.iter().find(|turn| !turn.is_finite()) {
             return Err(Error::InvalidTurn { piece: name(), value });
         }
-        if !place.weight.is_finite() || place.weight < 0.0 {
-            return Err(Error::InvalidWeight { piece: name(), value: place.weight });
+        if !choice.weight.is_finite() || choice.weight < 0.0 {
+            return Err(Error::InvalidWeight { piece: name(), value: choice.weight });
         }
-        let weight = place.weight / place.turns.len() as f64;
-        choices.extend(place.turns.iter().map(|&turn| Choice { piece, frame: frames[piece][socket], turn, weight }));
+        let weight = choice.weight / choice.turns.len() as f64;
+        ways.extend(choice.turns.iter().map(|&turn| Way { piece, frame: frames[piece][socket], turn, weight }));
     }
-    Ok(choices)
+    Ok(ways)
 }
 
 fn number_of(kit: &[Piece], name: &str) -> Result<usize, Error> {

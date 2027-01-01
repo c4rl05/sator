@@ -1,6 +1,6 @@
 //! Lines that hang between the pieces of a structure, such as cables and ropes.
 
-use super::{Along, Block, Joints, MOST_CHECKS, Piece, Structure, TOUCH, check_kit, check_step_size, frames, holds_at, start};
+use super::{Along, Block, Joints, MOST_CHECKS, Piece, Structure, TOUCH, Within, check_kit, check_step_size, frames, holds_at, start};
 use crate::space::{V3, add, dot, length, scale, sub};
 use crate::{Error, Field, Geometry, Level, math};
 
@@ -28,11 +28,9 @@ pub struct Hanging {
     pub most: u32,
     /// The name of a point attribute. Pieces with the same value are not joined to each other.
     pub apart: Option<String>,
-    /// Where lines can be, as a field that is not 0. It can read their position, `P`, and a random
-    /// number is the same all over a line.
-    pub within: Option<Field>,
-    /// The most distance along a line between the points where `within` is checked.
-    pub step: f64,
+    /// Where lines can be, or anywhere if there is none. A random number is the same all over a
+    /// line.
+    pub within: Option<Within>,
     /// How many straight parts a line has.
     pub segments: u32,
 }
@@ -118,16 +116,16 @@ fn check(hanging: &Hanging) -> Result<(), Error> {
         }
     }
     if !math::is_positive(hanging.radius) {
-        return Err(Error::InvalidRadius { value: hanging.radius });
+        return Err(Error::NotPositive { name: "radius", value: hanging.radius });
     }
     if !(2..=MOST_SEGMENTS).contains(&hanging.segments) {
         return Err(Error::InvalidSegments { value: hanging.segments, most: MOST_SEGMENTS });
     }
-    if hanging.within.is_some() {
-        check_step_size(hanging.step)?;
-        let checks = hanging.distance[1] * (1.0 + hanging.slack[1]) / hanging.step;
+    if let Some(within) = &hanging.within {
+        check_step_size(within.step)?;
+        let checks = hanging.distance[1] * (1.0 + hanging.slack[1]) / within.step;
         if checks > f64::from(MOST_CHECKS) {
-            return Err(Error::TooManyLineChecks { checks: checks.ceil(), most: MOST_CHECKS });
+            return Err(Error::TooManyChecks { piece: None, checks: checks.ceil(), most: MOST_CHECKS });
         }
     }
     Ok(())
@@ -213,11 +211,11 @@ fn distance(block: &Block, a: V3, b: V3) -> f64 {
 
 /// Checks the middle of the line and the sides of it, as far as its radius in each direction.
 fn is_within(hanging: &Hanging, line: &[V3], id: i32) -> Result<bool, Error> {
-    let Some(field) = &hanging.within else { return Ok(true) };
+    let Some(within) = &hanging.within else { return Ok(true) };
     let radius = hanging.radius - TOUCH.min(hanging.radius * 0.5);
     let mut points = Vec::new();
     for (number, two) in line.windows(2).enumerate() {
-        let parts = (length(sub(two[1], two[0])) / hanging.step).ceil().max(1.0) as u32;
+        let parts = (length(sub(two[1], two[0])) / within.step).ceil().max(1.0) as u32;
         // Each part starts where the one before it ends.
         for i in u32::from(number > 0)..=parts {
             let at = between(two[0], two[1], f64::from(i) / f64::from(parts));
@@ -232,5 +230,5 @@ fn is_within(hanging: &Hanging, line: &[V3], id: i32) -> Result<bool, Error> {
         }
     }
     // Lines have no direction of their own to read.
-    holds_at(field, &points, None, id)
+    holds_at(&within.field, &points, None, id)
 }

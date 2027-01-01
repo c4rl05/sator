@@ -75,21 +75,19 @@ pub enum Error {
     MergeMeaning { name: String, level: Level, first: Meaning, geometry: usize, found: Meaning },
     /// A point that asks for a shape that is not there.
     MissingShape { name: String, point: usize, available: Vec<String> },
-    /// Two shapes with the same name.
-    DuplicateShape { name: String },
-    /// A distance between pieces that is not a number above 0.
-    InvalidDistance { value: f64 },
+    /// Two pieces of a kit, or two shapes, with the same name.
+    DuplicateName { kind: &'static str, name: String },
+    /// A distance, step or radius that is not a number above 0.
+    NotPositive { name: &'static str, value: f64 },
     /// A rule that puts too many places along a rail.
     TooManyPlaces { socket: String, places: f64, most: u32 },
-    /// Two pieces of a kit with the same name.
-    DuplicatePiece { name: String },
     /// Two rules for the sockets of one name.
     DuplicateRule { from: String },
     /// A solid or clearance with numbers that are not finite, or a size below 0.
     InvalidSolid { piece: String, size: [f32; 3] },
     /// A socket with a place or length that is not finite, or a length below 0.
     InvalidSocket { piece: String, socket: String, length: f32 },
-    /// A place of a rule without turns.
+    /// A choice of a rule without turns.
     NoTurns { piece: String },
     /// A turn that is not finite.
     InvalidTurn { piece: String, value: f64 },
@@ -103,16 +101,11 @@ pub enum Error {
     CannotInherit { name: String },
     /// The distance or slack of what hangs, when it is not a range from 0 up.
     InvalidRange { name: &'static str, low: f64, high: f64 },
-    /// The radius of what hangs, when it is not a number above 0.
-    InvalidRadius { value: f64 },
     /// A number of straight parts that does not make a line.
     InvalidSegments { value: u32, most: u32 },
-    /// Lines that need too many checks to see if they are within a field.
-    TooManyLineChecks { checks: f64, most: u32 },
-    /// A distance between checks that is not a number above 0.
-    InvalidStep { value: f64 },
-    /// A solid or clearance that needs too many checks to see if it is within a field.
-    TooManyChecks { piece: String, checks: f64, most: u32 },
+    /// A piece that needs too many checks to see if it is within a field, or a line if there is
+    /// none.
+    TooManyChecks { piece: Option<String>, checks: f64, most: u32 },
     /// A point where something is placed, with a position or direction that is not finite.
     NotFinite { name: &'static str, number: usize },
     /// Two pieces to grow from that fill the same space.
@@ -274,22 +267,17 @@ impl fmt::Display for Error {
             Error::MissingShape { name, point, available } => {
                 write!(f, "there is no shape named {name}, for point {point}: there are {}", list(available))
             }
-            Error::DuplicateShape { name } => {
-                write!(f, "there is more than one shape named {name}: each one needs its own name")
+            Error::DuplicateName { kind, name } => {
+                write!(f, "there is more than one {kind} named {name}: each one needs its own name")
             }
-            Error::InvalidDistance { value } => {
-                write!(f, "the distance between pieces along a rail is {value}: it has to be a number above 0")
-            }
+            Error::NotPositive { name, value } => write!(f, "the {name} is {value}: it has to be a number above 0"),
             Error::TooManyPlaces { socket, places, most } => write!(
                 f,
                 "{socket} gets {places} places along a rail: it can have up to {most}, \
                  with a larger distance or a smaller number"
             ),
-            Error::DuplicatePiece { name } => {
-                write!(f, "the kit has more than one piece named {name}: each one needs its own name")
-            }
             Error::DuplicateRule { from } => {
-                write!(f, "there is more than one rule for {from}: put all its places in the same one")
+                write!(f, "there is more than one rule for {from}: put all its choices in the same one")
             }
             Error::InvalidSolid { piece, size } => write!(
                 f,
@@ -302,13 +290,13 @@ impl fmt::Display for Error {
                  its place and length have to be finite, and the length 0 or more"
             ),
             Error::NoTurns { piece } => {
-                write!(f, "the place for the piece {piece} has no turns: it needs at least one, such as 0")
+                write!(f, "the choice of the piece {piece} has no turns: it needs at least one, such as 0")
             }
             Error::InvalidTurn { piece, value } => {
-                write!(f, "the place for the piece {piece} has the turn {value}: it has to be a finite number of degrees")
+                write!(f, "the choice of the piece {piece} has the turn {value}: it has to be a finite number of degrees")
             }
             Error::InvalidWeight { piece, value } => {
-                write!(f, "the place for the piece {piece} has the weight {value}: it has to be finite, and 0 or more")
+                write!(f, "the choice of the piece {piece} has the weight {value}: it has to be finite, and 0 or more")
             }
             Error::InvalidChance { from, at } => {
                 write!(f, "the chance for {from} is NaN at {at:?}: it has to be a number, usually from 0 to 1")
@@ -324,17 +312,13 @@ impl fmt::Display for Error {
                 f,
                 "the {name} goes from {low} to {high}: both have to be finite and 0 or more, with the lower one first"
             ),
-            Error::InvalidRadius { value } => write!(f, "the radius is {value}: it has to be a number above 0"),
             Error::InvalidSegments { value, most } => {
                 write!(f, "a line cannot have {value} segments: it has to be from 2 to {most}")
             }
-            Error::TooManyLineChecks { checks, most } => {
+            Error::TooManyChecks { piece: None, checks, most } => {
                 write!(f, "the longest line needs {checks} checks: it can need up to {most}, with a larger step")
             }
-            Error::InvalidStep { value } => {
-                write!(f, "the step is {value}: it has to be a number above 0, such as the width of the thinnest thing to avoid")
-            }
-            Error::TooManyChecks { piece, checks, most } => write!(
+            Error::TooManyChecks { piece: Some(piece), checks, most } => write!(
                 f,
                 "the piece {piece} has a solid or clearance that needs {checks} checks: it can need up to {most}, \
                  with a larger step"

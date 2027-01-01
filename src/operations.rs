@@ -178,7 +178,7 @@ pub fn copy_to_points(shape: &Geometry, points: &Geometry) -> Result<Geometry, E
 pub fn copy_named_to_points(shapes: &[(&str, &Geometry)], points: &Geometry) -> Result<Geometry, Error> {
     for (i, (name, _)) in shapes.iter().enumerate() {
         if shapes[..i].iter().any(|(other, _)| other == name) {
-            return Err(Error::DuplicateShape { name: name.to_string() });
+            return Err(Error::DuplicateName { kind: "shape", name: name.to_string() });
         }
     }
     let number = |(point, name): (usize, &String)| {
