@@ -73,8 +73,10 @@ pub struct Rule {
     /// The name of the sockets.
     pub from: String,
     pub along: Along,
-    /// How many of the places are used: none at 0 or below, and all at 1 or above.
-    pub chance: f64,
+    /// How many of the places are used: none at 0 or below, and all at 1 or above. It can read
+    /// the position of the place, `P`, and `N`, which is where its socket looks. It can be random
+    /// too, and then it is another number at each place.
+    pub chance: Field,
     /// Tried in random order until one fits.
     pub places: Vec<Place>,
 }
@@ -97,7 +99,7 @@ pub struct Growth {
     pub from: Option<Field>,
     /// Where pieces can be, as a field that is not 0. It is checked on a lattice of 3 × 3 × 3
     /// points for each solid. It can read their position, `P`, and `N`, which is where the piece
-    /// leaves the one it joins.
+    /// leaves the one it joins. If it is random, each place gets one number for the whole piece.
     pub within: Option<Field>,
 }
 
@@ -257,31 +259,54 @@ impl Structure<'_> {
     }
 
     /// Every socket of some pieces that can take another, in random order, so that no side is favored.
-    fn spots(&self, ends: &[usize]) -> Vec<Spot> {
-        let mut spots = Vec::new();
+    fn spots(&self, ends: &[usize]) -> Result<Vec<Spot>, Error> {
+        let mut all: Vec<Vec<Spot>> = self.growth.rules.iter().map(|_| Vec::new()).collect();
         for &end in ends {
             for (number, socket) in self.kit[self.standing[end].piece].sockets.iter().enumerate() {
                 let Some(rule) = self.growth.rules.iter().position(|rule| rule.from == socket.name) else { continue };
                 let about = &self.growth.rules[rule];
                 let seed = |spot: u32| math::hash(&[self.growth.seed, end as u32, number as u32, spot]);
                 for (i, along) in places_along(about.along, f64::from(socket.length), &seed).into_iter().enumerate() {
-                    let seed = seed(i as u32);
-                    if math::unit(math::hash(&[seed, 1])) < about.chance {
-                        spots.push(Spot { end, socket: number, along, rule, seed });
-                    }
+                    all[rule].push(Spot { end, socket: number, along, rule, seed: seed(i as u32) });
                 }
             }
         }
+        let mut spots = Vec::new();
+        for (rule, all) in self.growth.rules.iter().zip(all) {
+            let chances = self.chances(rule, &all)?;
+            let used = all.into_iter().zip(chances).filter(|(spot, chance)| math::unit(math::hash(&[spot.seed, 1])) < *chance);
+            spots.extend(used.map(|(spot, _)| spot));
+        }
         spots.sort_by_key(|spot| (math::hash(&[spot.seed, 2]), spot.end, spot.socket));
-        spots
+        Ok(spots)
     }
 
-    /// Joins the first choice that fits, after those that were tried. Returns its number.
-    fn join(&mut self, spot: Spot, tried: usize) -> Result<Option<usize>, Error> {
+    fn chances(&self, rule: &Rule, spots: &[Spot]) -> Result<Vec<f64>, Error> {
+        let places: Vec<(V3, V3)> = spots.iter().map(|&spot| self.place(spot)).map(|(at, _, out)| (at, out)).collect();
+        let places = places_geometry(&places, spots.iter().map(|spot| spot.seed as i32).collect())?;
+        let chances = rule.chance.evaluate(&places, Level::Point)?;
+        if chances.size != 1 {
+            return Err(Error::ChanceSize { from: rule.from.clone(), size: chances.size });
+        }
+        if let Some(i) = chances.values.iter().position(|chance| chance.is_nan()) {
+            let at = std::array::from_fn(|k| places.positions()[i * 3 + k]);
+            return Err(Error::InvalidChance { from: rule.from.clone(), at });
+        }
+        Ok(chances.values)
+    }
+
+    /// Where something joins, and the directions up and out there.
+    fn place(&self, spot: Spot) -> (V3, V3, V3) {
         let end = &self.standing[spot.end];
         let socket = &self.frames[end.piece][spot.socket];
         let at = end.pose.apply(add(socket.at, scale(socket.axes[0], spot.along)));
         let [_, up, out] = socket.axes.map(|axis| end.pose.turn(axis));
+        (at, up, out)
+    }
+
+    /// Joins the first choice that fits, after those that were tried. Returns its number.
+    fn join(&mut self, spot: Spot, tried: usize) -> Result<Option<usize>, Error> {
+        let (at, up, out) = self.place(spot);
         for (i, choice) in shuffled(&self.rules[spot.rule], spot.seed).enumerate().skip(tried) {
             let pose = joined(at, up, out, choice);
             let added = blocks(&self.kit[choice.piece], &pose);
@@ -289,7 +314,7 @@ impl Structure<'_> {
                 continue;
             }
             if let Some(within) = &self.growth.within
-                && !is_within(within, &added, out)?
+                && !is_within(within, &added, out, spot.seed as i32)?
             {
                 continue;
             }
@@ -353,7 +378,7 @@ pub fn grow(geometry: &Geometry, kit: &[Piece], growth: &Growth) -> Result<Geome
     }
     let mut added = 0;
     for _ in 0..growth.generations {
-        let spots = structure.spots(&ends);
+        let spots = structure.spots(&ends)?;
         let mut next = Vec::new();
         for &spot in &spots {
             if added == growth.most {
@@ -443,19 +468,27 @@ fn joined(at: V3, up: V3, out: V3, choice: &Choice) -> Pose {
     Pose { at: sub(at, turned.turn(choice.frame.at)), axes }
 }
 
-fn is_within(field: &Field, blocks: &[Block], out: V3) -> Result<bool, Error> {
-    let mut points = Vec::new();
+fn is_within(field: &Field, blocks: &[Block], out: V3, id: i32) -> Result<bool, Error> {
+    let mut points: Vec<(V3, V3)> = Vec::new();
     for block in blocks.iter().filter(|block| !block.is_clearance) {
         for i in 0..27 {
             let steps = [i % 3, i / 3 % 3, i / 9].map(|step| f64::from(step) - 1.0);
             let offset = (0..3).map(|k| scale(block.axes[k], block.half[k] * steps[k]));
-            points.push(offset.fold(block.center, add).map(|x| x as f32));
+            points.push((offset.fold(block.center, add), out));
         }
     }
-    let normals = out.map(|x| x as f32).repeat(points.len());
-    let mut geometry = Geometry::from_points(points);
-    geometry.set_attribute(Level::Point, "N", Attribute::new(3, Values::Float(normals))?.with_meaning(Meaning::Normal))?;
+    // Random numbers are the same everywhere in a piece, and different for each place.
+    let geometry = places_geometry(&points, vec![id; points.len()])?;
     Ok(selection(field, &geometry)?.iter().all(|&yes| yes))
+}
+
+/// What the fields of a growth can read: some points, with the direction of a socket at each.
+fn places_geometry(places: &[(V3, V3)], ids: Vec<i32>) -> Result<Geometry, Error> {
+    let mut geometry = Geometry::from_points(places.iter().map(|(at, _)| at.map(|x| x as f32)).collect());
+    let normals = places.iter().flat_map(|(_, out)| out.map(|x| x as f32)).collect();
+    geometry.set_attribute(Level::Point, "N", Attribute::new(3, Values::Float(normals))?.with_meaning(Meaning::Normal))?;
+    geometry.set_attribute(Level::Point, "id", Attribute::new(1, Values::Int(ids))?)?;
+    Ok(geometry)
 }
 
 /// The points where a field is not 0.
@@ -519,9 +552,6 @@ fn choices<'a>(rule: &Rule, kit: &[Piece], frames: &'a [Vec<Frame>]) -> Result<V
         if places > f64::from(MOST_PLACES) {
             return Err(Error::TooManyPlaces { socket: rule.from.clone(), places, most: MOST_PLACES });
         }
-    }
-    if rule.chance.is_nan() {
-        return Err(Error::InvalidChance { from: rule.from.clone() });
     }
     let mut choices = Vec::new();
     for place in &rule.places {

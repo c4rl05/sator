@@ -295,7 +295,7 @@ fn rails_take_several_pieces_as_far_apart_as_their_clearance_needs() {
     ];
     let mut shelf = Geometry::from_points(vec![[10.0, 0.0, 0.0]]);
     shelf.set_attribute(Level::Point, "name", Attribute::new(1, Values::String(vec!["shelf".into()])).unwrap()).unwrap();
-    let vases = |along, chance, within| {
+    let vases = |along, chance: Field, within| {
         let place = Place { piece: "vase".into(), socket: "base".into(), turns: vec![0.0], weight: 1.0 };
         let rules = vec![Rule { from: "top".into(), along, chance, places: vec![place] }];
         let growth = Growth { seed: 1, rules, most: 100, generations: 9, retreat: 1, from: None, within };
@@ -304,12 +304,20 @@ fn rails_take_several_pieces_as_far_apart_as_their_clearance_needs() {
         x.sort_by(f32::total_cmp);
         x
     };
-    assert_eq!(vases(Along::Middle, 1.0, None), [10.0]);
-    assert_eq!(vases(Along::Every(2.0), 1.0, None), [8.0, 10.0, 12.0]);
-    assert!(vases(Along::Every(2.0), 0.0, None).is_empty());
-    assert!(vases(Along::Random(50), 1.0, None).windows(2).all(|x| x[1] - x[0] > 1.4999));
+    assert_eq!(vases(Along::Middle, 1.0.into(), None), [10.0]);
+    assert_eq!(vases(Along::Every(2.0), 1.0.into(), None), [8.0, 10.0, 12.0]);
+    assert!(vases(Along::Every(2.0), 0.0.into(), None).is_empty());
+    assert!(vases(Along::Random(50), 1.0.into(), None).windows(2).all(|x| x[1] - x[0] > 1.4999));
     let out = |axis| Some(Field::attribute("N").component(axis).greater(0.5));
-    assert_eq!((vases(Along::Middle, 1.0, out(1)).len(), vases(Along::Middle, 1.0, out(0)).len()), (1, 0));
+    assert_eq!((vases(Along::Middle, 1.0.into(), out(1)).len(), vases(Along::Middle, 1.0.into(), out(0)).len()), (1, 0));
+    // The chance can change from place to place: with position, with direction, and at random.
+    let x = || Field::position().component(0);
+    assert_eq!(vases(Along::Every(2.0), x().greater(9.0), None), [10.0, 12.0]);
+    assert_eq!(vases(Along::Every(2.0), Field::attribute("N").component(0), None), [0.0; 0]);
+    let some = vases(Along::Every(2.0), Field::random(1, 4).greater(0.5), None);
+    assert!(!some.is_empty() && some.len() < 3);
+    let some = vases(Along::Every(2.0), 1.0.into(), Some(Field::random(1, 4).greater(0.5)));
+    assert!(!some.is_empty() && some.len() < 3);
 }
 
 #[test]
@@ -348,7 +356,9 @@ fn mistakes_in_a_kit_are_reported() {
     assert_eq!(wrong(&|_, _, g| g.rules[0].places[0].turns.clear()), "the place for the piece straight has no turns: it needs at least one, such as 0");
     assert_eq!(wrong(&|_, _, g| g.rules[0].places[0].turns[0] = f64::NAN), "the place for the piece straight has the turn NaN: it has to be a finite number of degrees");
     assert_eq!(wrong(&|_, _, g| g.rules[0].places[0].weight = -1.0), "the place for the piece straight has the weight -1: it has to be finite, and 0 or more");
-    assert_eq!(wrong(&|_, _, g| g.rules[0].chance = f64::NAN), "the chance of the rule for end is NaN: it has to be a number, usually from 0 to 1");
+    assert_eq!(wrong(&|_, _, g| g.rules[0].chance = f64::NAN.into()), "the chance of the rule for end is NaN at [0.0, 0.0, 0.5]: it has to be a number, usually from 0 to 1");
+    assert_eq!(wrong(&|_, _, g| g.rules[0].chance = Field::position()), "the chance of the rule for end has size 3: it has to be 1, such as one component or the length");
+    assert_eq!(wrong(&|_, _, g| g.rules[0].chance = Field::attribute("v")), "there is no point attribute named v: the point level has N, P, id");
     let at = |s: &mut Geometry, places: Vec<[f32; 3]>| {
         let names = vec!["cross".to_string(); places.len()];
         *s = Geometry::from_points(places);

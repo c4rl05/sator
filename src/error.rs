@@ -81,8 +81,10 @@ pub enum Error {
     InvalidTurn { piece: String, value: f64 },
     /// A weight that is not finite, or below 0.
     InvalidWeight { piece: String, value: f64 },
-    /// The chance of a rule, when it is not a number.
-    InvalidChance { from: String },
+    /// The chance of a rule, when it is not a number at some place.
+    InvalidChance { from: String, at: [f32; 3] },
+    /// The chance of a rule, with more than one number.
+    ChanceSize { from: String, size: usize },
     /// A piece to grow from, with a position or orientation that is not finite.
     NotFinite { name: &'static str, number: usize },
     /// Two pieces to grow from that fill the same space.
@@ -248,9 +250,13 @@ impl fmt::Display for Error {
             Error::InvalidWeight { piece, value } => {
                 write!(f, "the place for the piece {piece} has the weight {value}: it has to be finite, and 0 or more")
             }
-            Error::InvalidChance { from } => {
-                write!(f, "the chance of the rule for {from} is NaN: it has to be a number, usually from 0 to 1")
+            Error::InvalidChance { from, at } => {
+                write!(f, "the chance of the rule for {from} is NaN at {at:?}: it has to be a number, usually from 0 to 1")
             }
+            Error::ChanceSize { from, size } => write!(
+                f,
+                "the chance of the rule for {from} has size {size}: it has to be 1, such as one component or the length"
+            ),
             Error::NotFinite { name, number } => {
                 write!(f, "the point attribute {name} is not finite for point {number}: a piece cannot stand there")
             }
