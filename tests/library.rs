@@ -333,10 +333,33 @@ fn mistakes_in_a_kit_are_reported() {
     assert_eq!(wrong(&|_, _, g| g.rules[0].places[0].piece = "tube".into()), "there is no piece named tube: the kit has cross, straight, elbow");
     assert_eq!(wrong(&|_, _, g| g.rules[0].places[0].socket = "out".into()), "the piece straight has no socket named out: it has in, end");
     assert_eq!(wrong(&|_, _, g| g.rules[0].from = "side".into()), "no piece of the kit has a socket named side: they have end, in");
-    assert_eq!(wrong(&|_, _, g| g.rules[0].along = Along::Every(0.0)), "the distance between pieces along a rail is 0: it has to be above 0");
+    assert_eq!(wrong(&|_, _, g| g.rules[0].along = Along::Every(0.0)), "the distance between pieces along a rail is 0: it has to be a number above 0");
     assert_eq!(wrong(&|_, k, _| k[1].sockets[0].up = [-2.0, 0.0, 0.0]), "the socket in of the piece straight has no direction: out and up cannot be 0 or parallel");
     assert_eq!(wrong(&|_, _, g| g.within = Some(Field::position())), "the field that selects elements has size 3: it has to be 1, such as one component or the length");
     assert!(wrong(&|s, _, _| *s = Geometry::from_points(vec![[0.0; 3]])).starts_with("the points do not say which piece they are"));
+    assert_eq!(wrong(&|_, _, g| g.rules[0].along = Along::Every(f64::INFINITY)), "the distance between pieces along a rail is inf: it has to be a number above 0");
+    let crowded = |along| wrong(&|_, k, g| { k[1].sockets[1].length = 4.0; g.rules[0].along = along });
+    assert_eq!(crowded(Along::Every(1e-6)), "the rule for end makes 4000001 places along a rail: it can have up to 10000, with a larger distance or a smaller number");
+    assert_eq!(crowded(Along::Random(10001)), "the rule for end makes 10001 places along a rail: it can have up to 10000, with a larger distance or a smaller number");
+    assert_eq!(wrong(&|_, k, _| k.push(k[1].clone())), "the kit has more than one piece named straight: each one needs its own name");
+    assert_eq!(wrong(&|_, _, g| g.rules.push(g.rules[0].clone())), "there is more than one rule for end: put all its places in the same one");
+    assert_eq!(wrong(&|_, k, _| k[1].solid[0].size[1] = -1.0), "the piece straight has a solid or clearance with size [1.0, -1.0, 1.0]: its center and size have to be finite, and no size below 0");
+    assert_eq!(wrong(&|_, k, _| k[1].sockets[0].length = -1.0), "the socket in of the piece straight has length -1: its place and length have to be finite, and the length 0 or more");
+    assert_eq!(wrong(&|_, _, g| g.rules[0].places[0].turns.clear()), "the place for the piece straight has no turns: it needs at least one, such as 0");
+    assert_eq!(wrong(&|_, _, g| g.rules[0].places[0].turns[0] = f64::NAN), "the place for the piece straight has the turn NaN: it has to be a finite number of degrees");
+    assert_eq!(wrong(&|_, _, g| g.rules[0].places[0].weight = -1.0), "the place for the piece straight has the weight -1: it has to be finite, and 0 or more");
+    assert_eq!(wrong(&|_, _, g| g.rules[0].chance = f64::NAN), "the chance of the rule for end is NaN: it has to be a number, usually from 0 to 1");
+    let at = |s: &mut Geometry, places: Vec<[f32; 3]>| {
+        let names = vec!["cross".to_string(); places.len()];
+        *s = Geometry::from_points(places);
+        s.set_attribute(Level::Point, "name", Attribute::new(1, Values::String(names)).unwrap()).unwrap();
+    };
+    assert_eq!(wrong(&|s, _, _| at(s, vec![[0.0; 3], [5.0, f32::NAN, 0.0]])), "the point attribute P is not finite for point 1: a piece cannot stand there");
+    assert_eq!(wrong(&|s, _, _| at(s, vec![[9.0; 3], [0.5, 0.5, 0.0], [0.0; 3]])), "the pieces at point 1 and point 2 overlap: remove or move one of them before growing");
+    // Pieces that touch are fine, also where 32 bits are too few to place them exactly.
+    let mut touching = Geometry::default();
+    at(&mut touching, (0..50).map(|i| [30000.1 + i as f32, 0.0, 0.0]).collect());
+    assert!(grow(&touching, &kit, &Growth { generations: 0, ..growth.clone() }).is_ok());
     let turned = Attribute::new(3, Values::Float(vec![0.0; 3])).unwrap();
     assert_eq!(wrong(&|s, _, _| s.set_attribute(Level::Point, "orient", turned.clone()).unwrap()), "the point attribute orient has to hold floats with size 4, and this holds floats with size 3");
 }

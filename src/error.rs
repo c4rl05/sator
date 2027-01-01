@@ -63,8 +63,30 @@ pub enum Error {
     UnnamedPieces,
     /// The point attribute `orient` with anything but 4 floats.
     InvalidOrient { size: usize, holds: Holds },
-    /// A distance between pieces that is not above 0.
+    /// A distance between pieces that is not a number above 0.
     InvalidDistance { value: f64 },
+    /// A rule that puts too many places along a rail.
+    TooManyPlaces { socket: String, places: f64, most: u32 },
+    /// Two pieces of a kit with the same name.
+    DuplicatePiece { name: String },
+    /// Two rules for the sockets of one name.
+    DuplicateRule { from: String },
+    /// A solid or clearance with numbers that are not finite, or a size below 0.
+    InvalidSolid { piece: String, size: [f32; 3] },
+    /// A socket with a place or length that is not finite, or a length below 0.
+    InvalidSocket { piece: String, socket: String, length: f32 },
+    /// A place of a rule without turns.
+    NoTurns { piece: String },
+    /// A turn that is not finite.
+    InvalidTurn { piece: String, value: f64 },
+    /// A weight that is not finite, or below 0.
+    InvalidWeight { piece: String, value: f64 },
+    /// The chance of a rule, when it is not a number.
+    InvalidChance { from: String },
+    /// A piece to grow from, with a position or orientation that is not finite.
+    NotFinite { name: &'static str, number: usize },
+    /// Two pieces to grow from that fill the same space.
+    PiecesOverlap { first: usize, second: usize },
 }
 
 /// What the values of an attribute are.
@@ -194,8 +216,48 @@ impl fmt::Display for Error {
                 "the point attribute orient has to hold floats with size 4, and this holds {holds} with size {size}"
             ),
             Error::InvalidDistance { value } => {
-                write!(f, "the distance between pieces along a rail is {value}: it has to be above 0")
+                write!(f, "the distance between pieces along a rail is {value}: it has to be a number above 0")
             }
+            Error::TooManyPlaces { socket, places, most } => write!(
+                f,
+                "the rule for {socket} makes {places} places along a rail: it can have up to {most}, \
+                 with a larger distance or a smaller number"
+            ),
+            Error::DuplicatePiece { name } => {
+                write!(f, "the kit has more than one piece named {name}: each one needs its own name")
+            }
+            Error::DuplicateRule { from } => {
+                write!(f, "there is more than one rule for {from}: put all its places in the same one")
+            }
+            Error::InvalidSolid { piece, size } => write!(
+                f,
+                "the piece {piece} has a solid or clearance with size {size:?}: \
+                 its center and size have to be finite, and no size below 0"
+            ),
+            Error::InvalidSocket { piece, socket, length } => write!(
+                f,
+                "the socket {socket} of the piece {piece} has length {length}: \
+                 its place and length have to be finite, and the length 0 or more"
+            ),
+            Error::NoTurns { piece } => {
+                write!(f, "the place for the piece {piece} has no turns: it needs at least one, such as 0")
+            }
+            Error::InvalidTurn { piece, value } => {
+                write!(f, "the place for the piece {piece} has the turn {value}: it has to be a finite number of degrees")
+            }
+            Error::InvalidWeight { piece, value } => {
+                write!(f, "the place for the piece {piece} has the weight {value}: it has to be finite, and 0 or more")
+            }
+            Error::InvalidChance { from } => {
+                write!(f, "the chance of the rule for {from} is NaN: it has to be a number, usually from 0 to 1")
+            }
+            Error::NotFinite { name, number } => {
+                write!(f, "the point attribute {name} is not finite for point {number}: a piece cannot stand there")
+            }
+            Error::PiecesOverlap { first, second } => write!(
+                f,
+                "the pieces at point {first} and point {second} overlap: remove or move one of them before growing"
+            ),
         }
     }
 }

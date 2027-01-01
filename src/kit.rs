@@ -8,6 +8,9 @@ use crate::{Attribute, Error, Field, Geometry, Level, Meaning, Values, math};
 /// Boxes closer than this only touch, which is allowed.
 const TOUCH: f64 = 1e-4;
 
+/// The most places along one rail.
+const MOST_PLACES: u32 = 10_000;
+
 /// A box, in the space of its piece.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Solid {
@@ -70,7 +73,7 @@ pub struct Rule {
     /// The name of the sockets.
     pub from: String,
     pub along: Along,
-    /// How many of the places are used, from 0 to 1.
+    /// How many of the places are used: none at 0 or below, and all at 1 or above.
     pub chance: f64,
     /// Tried in random order until one fits.
     pub places: Vec<Place>,
@@ -80,7 +83,7 @@ pub struct Rule {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Growth {
     pub seed: u32,
-    /// A socket follows the first rule with its name, and stays empty if there is none.
+    /// A socket follows the rule with its name, and stays empty if there is none.
     pub rules: Vec<Rule>,
     /// The most pieces to add.
     pub most: usize,
@@ -187,16 +190,17 @@ impl Block {
         Self { center: pose.apply(solid.center.map(f64::from)), half, axes: pose.axes, around, is_clearance }
     }
 
-    fn overlaps(&self, other: &Block) -> bool {
+    /// Whether they share more than `touch`.
+    fn overlaps(&self, other: &Block, touch: f64) -> bool {
         let apart = sub(other.center, self.center);
-        if (0..3).any(|i| apart[i].abs() > self.around[i] + other.around[i] - TOUCH) {
+        if (0..3).any(|i| apart[i].abs() > self.around[i] + other.around[i] - touch) {
             return false;
         }
         // They are apart if there is a direction along which they are.
         let separates = |axis: V3| {
             let length = dot(axis, axis).sqrt();
             let reach = |block: &Block| (0..3).map(|k| dot(block.axes[k], axis).abs() * block.half[k]).sum::<f64>();
-            length > 1e-6 && dot(apart, axis).abs() > reach(self) + reach(other) - TOUCH * length
+            length > 1e-6 && dot(apart, axis).abs() > reach(self) + reach(other) - touch * length
         };
         let faces = self.axes.into_iter().chain(other.axes);
         let edges = self.axes.into_iter().flat_map(|a| other.axes.map(|b| cross(a, b)));
@@ -281,7 +285,7 @@ impl Structure<'_> {
         for (i, choice) in shuffled(&self.rules[spot.rule], spot.seed).enumerate().skip(tried) {
             let pose = joined(at, up, out, choice);
             let added = blocks(&self.kit[choice.piece], &pose);
-            if added.iter().any(|a| self.filled.iter().any(|(_, b)| a.overlaps(b))) {
+            if added.iter().any(|a| self.filled.iter().any(|(_, b)| a.overlaps(b, TOUCH))) {
                 continue;
             }
             if let Some(within) = &self.growth.within
@@ -324,9 +328,15 @@ impl Structure<'_> {
 }
 
 /// Adds pieces to the sockets of the ones there are, then to the sockets of those, until nothing
-/// else fits. What was there does not change.
+/// else fits. What was there does not change, and cannot overlap either.
 pub fn grow(geometry: &Geometry, kit: &[Piece], growth: &Growth) -> Result<Geometry, Error> {
+    check_kit(kit)?;
     let frames = kit.iter().map(frames).collect::<Result<Vec<_>, _>>()?;
+    for (i, rule) in growth.rules.iter().enumerate() {
+        if growth.rules[..i].iter().any(|other| other.from == rule.from) {
+            return Err(Error::DuplicateRule { from: rule.from.clone() });
+        }
+    }
     let rules = growth.rules.iter().map(|rule| choices(rule, kit, &frames)).collect::<Result<Vec<_>, _>>()?;
     let pieces = piece_names(geometry)?.iter().map(|name| number_of(kit, name)).collect::<Result<Vec<_>, _>>()?;
     let standing = pieces.into_iter().zip(poses(geometry)?);
@@ -335,6 +345,7 @@ pub fn grow(geometry: &Geometry, kit: &[Piece], growth: &Growth) -> Result<Geome
 
     let first = structure.standing.len();
     (0..first).for_each(|number| structure.fill(number));
+    check_start(&structure)?;
     let mut ends: Vec<usize> = (0..first).collect();
     if let Some(from) = &growth.from {
         let from = selection(from, geometry)?;
@@ -376,6 +387,45 @@ pub fn grow(geometry: &Geometry, kit: &[Piece], growth: &Growth) -> Result<Geome
     let names = standing().map(|s| kit[s.piece].name.clone()).collect();
     result.set_attribute(Level::Point, "name", Attribute::new(1, Values::String(names))?)?;
     Ok(result)
+}
+
+fn check_kit(kit: &[Piece]) -> Result<(), Error> {
+    let finite = |numbers: &[f32]| numbers.iter().all(|x| x.is_finite());
+    for (i, piece) in kit.iter().enumerate() {
+        if kit[..i].iter().any(|other| other.name == piece.name) {
+            return Err(Error::DuplicatePiece { name: piece.name.clone() });
+        }
+        for solid in piece.solid.iter().chain(&piece.clearance) {
+            if !finite(&solid.center) || !finite(&solid.size) || solid.size.iter().any(|&size| size < 0.0) {
+                return Err(Error::InvalidSolid { piece: piece.name.clone(), size: solid.size });
+            }
+        }
+        for Socket { name, at, length, .. } in &piece.sockets {
+            if !finite(at) || !finite(&[*length]) || *length < 0.0 {
+                return Err(Error::InvalidSocket { piece: piece.name.clone(), socket: name.clone(), length: *length });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks that the pieces to grow from do not overlap each other.
+fn check_start(structure: &Structure) -> Result<(), Error> {
+    let largest = structure.standing.iter().flat_map(|s| s.pose.at).fold(0.0, |most: f64, x| most.max(x.abs()));
+    // Positions have 32 bits, so pieces that touch can share a little after they are rounded.
+    let touch = TOUCH * 10.0 + largest * f64::from(f32::EPSILON) * 4.0;
+    let side = |block: &Block, sign: f64| block.center[0] + sign * block.around[0];
+    let mut filled: Vec<&(usize, Block)> = structure.filled.iter().collect();
+    filled.sort_by(|(i, a), (j, b)| side(a, -1.0).total_cmp(&side(b, -1.0)).then(i.cmp(j)));
+    for (i, (first, a)) in filled.iter().enumerate() {
+        // The rest start after this one ends.
+        for (second, b) in filled[i + 1..].iter().take_while(|(_, b)| side(b, -1.0) < side(a, 1.0)) {
+            if first != second && a.overlaps(b, touch) {
+                return Err(Error::PiecesOverlap { first: *first.min(second), second: *first.max(second) });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Where a piece stands when one of its sockets joins another.
@@ -455,9 +505,23 @@ fn choices<'a>(rule: &Rule, kit: &[Piece], frames: &'a [Vec<Frame>]) -> Result<V
         return Err(Error::MissingSocket { name: rule.from.clone(), piece: None, available });
     }
     if let Along::Every(distance) = rule.along
-        && (distance.is_nan() || distance <= 0.0)
+        && !(distance.is_finite() && distance > 0.0)
     {
         return Err(Error::InvalidDistance { value: distance });
+    }
+    let rails = kit.iter().flat_map(|piece| &piece.sockets).filter(|socket| socket.name == rule.from);
+    for socket in rails.filter(|socket| socket.length > 0.0) {
+        let places = match rule.along {
+            Along::Middle => 1.0,
+            Along::Every(distance) => (f64::from(socket.length) / distance).floor() + 1.0,
+            Along::Random(count) => f64::from(count),
+        };
+        if places > f64::from(MOST_PLACES) {
+            return Err(Error::TooManyPlaces { socket: rule.from.clone(), places, most: MOST_PLACES });
+        }
+    }
+    if rule.chance.is_nan() {
+        return Err(Error::InvalidChance { from: rule.from.clone() });
     }
     let mut choices = Vec::new();
     for place in &rule.places {
@@ -468,6 +532,16 @@ fn choices<'a>(rule: &Rule, kit: &[Piece], frames: &'a [Vec<Frame>]) -> Result<V
             piece: Some(place.piece.clone()),
             available: sockets.iter().map(|socket| socket.name.clone()).collect(),
         })?;
+        let name = || place.piece.clone();
+        if place.turns.is_empty() {
+            return Err(Error::NoTurns { piece: name() });
+        }
+        if let Some(&value) = place.turns.iter().find(|turn| !turn.is_finite()) {
+            return Err(Error::InvalidTurn { piece: name(), value });
+        }
+        if !place.weight.is_finite() || place.weight < 0.0 {
+            return Err(Error::InvalidWeight { piece: name(), value: place.weight });
+        }
         let weight = place.weight / place.turns.len() as f64;
         choices.extend(place.turns.iter().map(|&turn| Choice { piece, frame: &frames[piece][socket], turn, weight }));
     }
@@ -505,14 +579,20 @@ fn piece_names(geometry: &Geometry) -> Result<Vec<String>, Error> {
     Ok(name.and_then(Attribute::strings).ok_or(Error::UnnamedPieces)?.to_vec())
 }
 
-/// Points without `orient` are not turned.
+/// Points without `orient`, or where it is 0, are not turned.
 fn poses(geometry: &Geometry) -> Result<Vec<Pose>, Error> {
+    let finite = |name, numbers: &[f32], size| match numbers.iter().position(|x| !x.is_finite()) {
+        Some(i) => Err(Error::NotFinite { name, number: i / size }),
+        None => Ok(()),
+    };
+    finite("P", geometry.positions(), 3)?;
     let places = geometry.positions().chunks_exact(3).map(|p| [p[0], p[1], p[2]].map(f64::from));
     let Some(orient) = geometry.attribute(Level::Point, "orient") else {
         return Ok(places.map(|at| Pose::from_quaternion(at, [0.0, 0.0, 0.0, 1.0])).collect());
     };
     let quaternions = orient.floats().filter(|_| orient.size() == 4 && !orient.is_array());
     let quaternions = quaternions.ok_or(Error::InvalidOrient { size: orient.size(), holds: orient.holds() })?;
+    finite("orient", quaternions, 4)?;
     let quaternions = quaternions.chunks_exact(4).map(|q| [q[0], q[1], q[2], q[3]].map(f64::from));
     Ok(places.zip(quaternions).map(|(at, q)| Pose::from_quaternion(at, q)).collect())
 }
