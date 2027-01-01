@@ -321,6 +321,27 @@ fn rails_take_several_pieces_as_far_apart_as_their_clearance_needs() {
 }
 
 #[test]
+fn a_structure_follows_id_and_not_the_order_of_its_pieces() {
+    let places = [[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [0.0, 20.0, 0.0], [0.0, 0.0, 3.0]];
+    let growth = Growth { most: 10000, generations: 8, ..checksum::growth() };
+    let from = |order: [usize; 4]| {
+        let mut start = Geometry::from_points(order.map(|i| places[i]).to_vec());
+        let attribute = |values| Attribute::new(1, values).unwrap();
+        start.set_attribute(Level::Point, "name", attribute(Values::String(vec!["cross".into(); 4]))).unwrap();
+        start.set_attribute(Level::Point, "id", attribute(Values::Int(order.map(|i| 70 - i as i32).to_vec()))).unwrap();
+        let g = grow(&start, &checksum::pipes(), &growth).unwrap();
+        let ids = g.attribute(Level::Point, "id").unwrap().ints().unwrap().to_vec();
+        assert_eq!(ids[..4], order.map(|i| 70 - i as i32));
+        let mut pieces: Vec<_> = ids.into_iter().zip(g.positions().chunks(3).map(|p| [0, 1, 2].map(|i| p[i].to_bits()))).collect();
+        pieces.sort();
+        pieces
+    };
+    let pieces = from([0, 1, 2, 3]);
+    assert!(pieces.len() > 50 && pieces.windows(2).all(|two| two[0].0 != two[1].0));
+    assert_eq!(pieces, from([2, 0, 3, 1]));
+}
+
+#[test]
 fn only_the_chosen_pieces_grow() {
     let growth = Growth { generations: 1, ..checksum::growth() };
     let one = grow(&checksum::start(), &checksum::pipes(), &growth).unwrap();

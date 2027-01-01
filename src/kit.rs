@@ -4,6 +4,7 @@
 //! join at their sockets, and never overlap.
 
 use crate::{Attribute, Error, Field, Geometry, Level, Meaning, Values, math};
+use std::collections::BTreeSet;
 
 /// Boxes closer than this only touch, which is allowed.
 const TOUCH: f64 = 1e-4;
@@ -236,6 +237,8 @@ struct Spot {
 struct Standing {
     piece: usize,
     pose: Pose,
+    /// What its randomness follows: its `id`, or its number if there are none.
+    id: u32,
     /// Where it joined, and how many choices have been tried there. None if it was there before.
     joined: Option<(Spot, usize)>,
     carries: usize,
@@ -250,6 +253,8 @@ struct Structure<'a> {
     standing: Vec<Standing>,
     /// What they fill, with the number of each.
     filled: Vec<(usize, Block)>,
+    /// The ids in use, if the pieces have them.
+    ids: Option<BTreeSet<u32>>,
 }
 
 impl Structure<'_> {
@@ -265,7 +270,7 @@ impl Structure<'_> {
             for (number, socket) in self.kit[self.standing[end].piece].sockets.iter().enumerate() {
                 let Some(rule) = self.growth.rules.iter().position(|rule| rule.from == socket.name) else { continue };
                 let about = &self.growth.rules[rule];
-                let seed = |spot: u32| math::hash(&[self.growth.seed, end as u32, number as u32, spot]);
+                let seed = |spot: u32| math::hash(&[self.growth.seed, self.standing[end].id, number as u32, spot]);
                 for (i, along) in places_along(about.along, f64::from(socket.length), &seed).into_iter().enumerate() {
                     all[rule].push(Spot { end, socket: number, along, rule, seed: seed(i as u32) });
                 }
@@ -319,7 +324,17 @@ impl Structure<'_> {
                 continue;
             }
             let (number, piece) = (self.standing.len(), choice.piece);
-            self.standing.push(Standing { piece, pose, joined: Some((spot, i + 1)), carries: 0, is_gone: false });
+            let id = match &mut self.ids {
+                Some(ids) => {
+                    let mut id = math::hash(&[spot.seed, 3]);
+                    while !ids.insert(id) {
+                        id = math::hash(&[id, 3]);
+                    }
+                    id
+                }
+                None => number as u32,
+            };
+            self.standing.push(Standing { piece, pose, id, joined: Some((spot, i + 1)), carries: 0, is_gone: false });
             self.standing[spot.end].carries += 1;
             self.filled.extend(added.into_iter().map(|block| (number, block)));
             return Ok(Some(number));
@@ -354,6 +369,9 @@ impl Structure<'_> {
 
 /// Adds pieces to the sockets of the ones there are, then to the sockets of those, until nothing
 /// else fits. What was there does not change, and cannot overlap either.
+///
+/// With an `id` for each piece, the structure does not depend on the order of the pieces, and the
+/// new ones get an `id` too.
 pub fn grow(geometry: &Geometry, kit: &[Piece], growth: &Growth) -> Result<Geometry, Error> {
     check_kit(kit)?;
     let frames = kit.iter().map(frames).collect::<Result<Vec<_>, _>>()?;
@@ -364,14 +382,20 @@ pub fn grow(geometry: &Geometry, kit: &[Piece], growth: &Growth) -> Result<Geome
     }
     let rules = growth.rules.iter().map(|rule| choices(rule, kit, &frames)).collect::<Result<Vec<_>, _>>()?;
     let pieces = piece_names(geometry)?.iter().map(|name| number_of(kit, name)).collect::<Result<Vec<_>, _>>()?;
-    let standing = pieces.into_iter().zip(poses(geometry)?);
-    let standing = standing.map(|(piece, pose)| Standing { piece, pose, joined: None, carries: 0, is_gone: false }).collect();
-    let mut structure = Structure { kit, frames: &frames, growth, rules, standing, filled: Vec::new() };
+    let ids = geometry.ids(Level::Point);
+    let id = |number: usize| ids.map_or(number as u32, |ids| ids[number] as u32);
+    let standing = pieces.into_iter().zip(poses(geometry)?).enumerate().map(|(number, (piece, pose))| {
+        Standing { piece, pose, id: id(number), joined: None, carries: 0, is_gone: false }
+    });
+    let standing = standing.collect();
+    let used = ids.map(|ids| ids.iter().map(|&id| id as u32).collect());
+    let mut structure = Structure { kit, frames: &frames, growth, rules, standing, filled: Vec::new(), ids: used };
 
     let first = structure.standing.len();
     (0..first).for_each(|number| structure.fill(number));
     check_start(&structure)?;
     let mut ends: Vec<usize> = (0..first).collect();
+    ends.sort_by_key(|&end| id(end));
     if let Some(from) = &growth.from {
         let from = selection(from, geometry)?;
         ends.retain(|&i| from[i]);
@@ -409,6 +433,10 @@ pub fn grow(geometry: &Geometry, kit: &[Piece], growth: &Growth) -> Result<Geome
     result.add_points(&standing().skip(first).map(|s| s.pose.at.map(|x| x as f32)).collect::<Vec<_>>());
     let orient = standing().flat_map(|s| s.pose.quaternion()).map(|x| x as f32).collect();
     result.set_attribute(Level::Point, "orient", Attribute::new(4, Values::Float(orient))?.with_meaning(Meaning::Quaternion))?;
+    if let Some(old) = geometry.attribute(Level::Point, "id").filter(|_| ids.is_some()) {
+        let ids = Attribute::new(1, Values::Int(standing().map(|s| s.id as i32).collect()))?;
+        result.set_attribute(Level::Point, "id", ids.with_meaning(old.meaning()).with_default(old.default().clone())?)?;
+    }
     let names = standing().map(|s| kit[s.piece].name.clone()).collect();
     result.set_attribute(Level::Point, "name", Attribute::new(1, Values::String(names))?)?;
     Ok(result)

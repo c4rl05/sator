@@ -1,4 +1,4 @@
-use crate::{Attribute, Error, Geometry, Holds, Level, Values, math};
+use crate::{Error, Geometry, Holds, Level, Values, math};
 
 /// A description of a value, computed later for each element.
 ///
@@ -217,8 +217,7 @@ impl Field {
                 if *size == 0 {
                     return Err(Error::EmptyField { field: "random" });
                 }
-                let ids = geometry.attribute(level, "id").filter(|id| id.size() == 1 && !id.is_array());
-                let ids = ids.and_then(Attribute::ints);
+                let ids = geometry.ids(level);
                 let id = |element: usize| ids.map_or(element as u32, |ids| ids[element] as u32);
                 let values = (0..count)
                     .flat_map(|i| (0..*size as u32).map(move |part| (i, part)))

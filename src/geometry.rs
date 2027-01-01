@@ -138,6 +138,11 @@ impl Geometry {
         self.attributes[level as usize].get(name)
     }
 
+    /// What randomness follows: `id`, when it is one integer for each element.
+    pub(crate) fn ids(&self, level: Level) -> Option<&[i32]> {
+        self.attribute(level, "id").filter(|id| id.size() == 1 && !id.is_array())?.ints()
+    }
+
     /// The attribute on the most specific level that has it.
     pub fn find_attribute(&self, name: &str) -> Option<(Level, &Attribute)> {
         [Level::Vertex, Level::Point, Level::Primitive, Level::Detail]
