@@ -81,13 +81,12 @@ impl Geometry {
 
     /// Adds points at the end. They get the default of each attribute.
     pub fn add_points(&mut self, positions: &[[f32; 3]]) {
-        let mut all = self.positions().to_vec();
-        all.extend_from_slice(positions.as_flattened());
+        let first = self.point_count;
         self.point_count += positions.len();
-        self.attributes[0].values_mut().for_each(|attribute| *attribute = attribute.extended(positions.len()));
+        self.attributes[0].values_mut().for_each(|attribute| attribute.extend(positions.len()));
         self.groups[0].values_mut().for_each(|group| Arc::make_mut(group).resize(self.point_count, false));
-        let position = self.attributes[0]["P"].with_values(Values::Float(all));
-        self.attributes[0].insert("P".into(), position);
+        let all = self.floats_mut(Level::Point, "P").expect("P is always numbers");
+        all[first * 3..].copy_from_slice(positions.as_flattened());
     }
 
     /// Adds a primitive that connects existing points, and returns its number. New elements
@@ -101,7 +100,7 @@ impl Geometry {
         Arc::make_mut(&mut self.primitives).push(Primitive { first_vertex, vertex_count: points.len() as u32, closed });
         for (level, added) in [(Level::Vertex, points.len()), (Level::Primitive, 1)] {
             for attribute in self.attributes[level as usize].values_mut() {
-                *attribute = attribute.extended(added);
+                attribute.extend(added);
             }
             for group in self.groups[level as usize].values_mut() {
                 let members = group.len() + added;
@@ -135,6 +134,10 @@ impl Geometry {
 
     pub fn attribute(&self, level: Level, name: &str) -> Option<&Attribute> {
         self.attributes[level as usize].get(name)
+    }
+
+    pub(crate) fn floats_mut(&mut self, level: Level, name: &str) -> Option<&mut [f32]> {
+        self.attributes[level as usize].get_mut(name)?.floats_mut()
     }
 
     /// The error for an attribute that is not on a level.

@@ -70,7 +70,7 @@ pub fn block(seed: u32, block: [i32; 3]) -> Result<Geometry, Error> {
 
     // Each cell of a lattice can have a pipe in one direction. Directions have their own rows, so
     // pipes never meet.
-    let cells = grid([CELLS; 3], [STEP as f32; 3]);
+    let cells = grid([CELLS; 3], [STEP as f32; 3])?;
     let cell = |axis| (Field::position().component(axis) / STEP + f64::from(CELLS - 1) * 0.5).round();
     let even = |axis| cell(axis).modulo(2.0).equal(0.0);
     let odd = |axis| Field::from(1.0) - even(axis);

@@ -18,7 +18,7 @@ fn main() -> Result<(), Error> {
     let p = Field::position;
     let distance = Field::vector([p().component(0), p().component(1)]).length();
 
-    let points = grid([20, 20, 30], [1.0, 1.0, 1.0]);
+    let points = grid([20, 20, 30], [1.0, 1.0, 1.0])?;
     let points = delete(&points, Level::Point, &distance.less(3.0))?;
     let points = set_attribute(&points, Level::Point, "pscale", &(Field::random(1, 7) * 0.5))?;
 

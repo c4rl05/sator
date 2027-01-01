@@ -31,6 +31,8 @@ pub enum Error {
     NoisePositionSize { size: usize },
     /// A field that selects elements, with more than one number.
     SelectionSize { size: usize },
+    /// A field that selects elements, when it is not a number for one of them.
+    InvalidSelection { level: Level, number: usize },
     /// A constant, random or vector field without numbers.
     EmptyField { field: &'static str },
     /// A component beyond the size of a field.
@@ -48,7 +50,11 @@ pub enum Error {
     /// Values that do not divide into whole elements.
     IncompleteValues { size: usize, found: usize },
     /// Arrays with lengths that do not add up to the number of values.
-    ArrayLengths { expected: usize, found: usize },
+    ArrayLengths { expected: u64, found: usize },
+    /// A grid with a spacing or positions that are not finite.
+    InvalidSpacing { spacing: [f32; 3] },
+    /// A grid with more points than 32 bits can count, or than fit in memory.
+    TooManyPoints { count: u128 },
     /// A default with another type than the attribute.
     DefaultType { expected: Holds, found: Holds },
     /// A default with another size than the attribute.
@@ -95,6 +101,8 @@ pub enum Error {
     InvalidWeight { piece: String, value: f64 },
     /// The chance of a rule, when it is not a number at some place.
     InvalidChance { from: String, at: [f32; 3] },
+    /// The field of a within, when it is not a number at some place.
+    InvalidWithin { at: [f32; 3] },
     /// The chance of a rule, with more than one number.
     ChanceSize { from: String, size: usize },
     /// An attribute that a new piece cannot take from the one it joins.
@@ -188,6 +196,11 @@ impl fmt::Display for Error {
                 f,
                 "the field that selects elements has size {size}: it has to be 1, such as one component or the length"
             ),
+            Error::InvalidSelection { level, number } => write!(
+                f,
+                "the field that selects elements is NaN for {level} {number}: compare it with a number, \
+                 because comparisons with NaN are false"
+            ),
             Error::EmptyField { field } => write!(f, "a {field} field needs at least one number"),
             Error::MissingComponent { index, size } => {
                 write!(f, "there is no component {index}: the field has size {size}, and components count from 0")
@@ -212,6 +225,15 @@ impl fmt::Display for Error {
             Error::ArrayLengths { expected, found } => {
                 write!(f, "the lengths of the arrays add up to {expected} values, and there are {found}")
             }
+            Error::InvalidSpacing { spacing } => write!(
+                f,
+                "the grid has the spacing {spacing:?}: it has to be finite, and so do the positions it gives"
+            ),
+            Error::TooManyPoints { count } => write!(
+                f,
+                "the grid has {count} points: that is more than fit in memory, or than {}, which is the most there can be",
+                u32::MAX
+            ),
             Error::DefaultType { expected, found } => {
                 write!(f, "the default holds {found} and the attribute holds {expected}: they have to be the same")
             }
@@ -300,6 +322,9 @@ impl fmt::Display for Error {
             }
             Error::InvalidChance { from, at } => {
                 write!(f, "the chance for {from} is NaN at {at:?}: it has to be a number, usually from 0 to 1")
+            }
+            Error::InvalidWithin { at } => {
+                write!(f, "the field of within is NaN at {at:?}: compare it with a number, because comparisons with NaN are false")
             }
             Error::ChanceSize { from, size } => write!(
                 f,

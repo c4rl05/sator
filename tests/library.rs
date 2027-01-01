@@ -29,16 +29,16 @@ fn shared_points_are_counted_once() {
 
 #[test]
 fn grid_is_centered_and_x_changes_fastest() {
-    let g = grid([2, 3, 1], [1.0, 2.0, 5.0]);
+    let g = grid([2, 3, 1], [1.0, 2.0, 5.0]).unwrap();
     assert_eq!(g.count(Level::Point), 6);
     assert_eq!(g.positions()[..9], [-0.5, -2.0, 0.0, 0.5, -2.0, 0.0, -0.5, 0.0, 0.0]);
-    assert_eq!(grid([0, 3, 1], [1.0; 3]).count(Level::Point), 0);
+    assert_eq!(grid([0, 3, 1], [1.0; 3]).unwrap().count(Level::Point), 0);
 }
 
 #[test]
 fn deleting_by_distance_makes_a_tunnel() {
     let distance = Field::vector([Field::position().component(0), Field::position().component(1)]).length();
-    let g = delete(&grid([10, 10, 4], [1.0; 3]), Level::Point, &distance.less(4.0)).unwrap();
+    let g = delete(&grid([10, 10, 4], [1.0; 3]).unwrap(), Level::Point, &distance.less(4.0)).unwrap();
     assert!(g.count(Level::Point) > 0 && g.count(Level::Point) < 400);
     assert!(g.positions().chunks(3).all(|p| (p[0] * p[0] + p[1] * p[1]).sqrt() >= 4.0));
 }
@@ -98,7 +98,7 @@ fn operations_leave_their_input_alone() {
 
 #[test]
 fn randomness_follows_id() {
-    let g = set_attribute(&grid([8, 1, 1], [1.0; 3]), Level::Point, "id", &Field::Number).unwrap();
+    let g = set_attribute(&grid([8, 1, 1], [1.0; 3]).unwrap(), Level::Point, "id", &Field::Number).unwrap();
     let all = numbers(&g, &Field::random(1, 5));
     let some = numbers(&delete(&g, Level::Point, &Field::Number.less(3.0)).unwrap(), &Field::random(1, 5));
     assert_eq!(some, all[3..]);
@@ -117,13 +117,11 @@ fn randomness_never_reaches_one() {
 
 #[test]
 fn every_nan_has_the_same_bits() {
-    let g = grid([2, 1, 1], [1.0; 3]);
+    let g = grid([2, 1, 1], [1.0; 3]).unwrap();
     let zero = || Field::position() * 0.0;
     for field in [zero() / zero(), (zero() - 1.0).sqrt(), -(zero() / zero())] {
         assert!(numbers(&g, &field).iter().all(|x| x.to_bits() == 0x7FC0_0000));
     }
-    let g = grid([1, 1, 1], [f32::INFINITY; 3]);
-    assert!(g.positions().iter().all(|x| x.to_bits() == 0x7FC0_0000));
 }
 
 #[test]
@@ -189,11 +187,11 @@ fn integers_are_rounded_down_and_never_cut() {
 
 #[test]
 fn noise_is_smooth_and_zero_at_whole_coordinates() {
-    let line = set_attribute(&grid([200, 1, 1], [0.05; 3]), Level::Point, "P", &(Field::position() + 0.5 * 0.05)).unwrap();
+    let line = set_attribute(&grid([200, 1, 1], [0.05; 3]).unwrap(), Level::Point, "P", &(Field::position() + 0.5 * 0.05)).unwrap();
     let values = numbers(&line, &Field::noise(Field::position() + [0.0, 0.3, 0.7], 1));
     assert!(values.windows(2).all(|w| (w[0] - w[1]).abs() < 0.2));
     assert!(values.iter().all(|x| x.abs() <= 1.1) && values.iter().any(|x| x.abs() > 0.2));
-    assert!(numbers(&grid([3, 3, 3], [1.0; 3]), &Field::noise(Field::position(), 1)).iter().all(|&x| x == 0.0));
+    assert!(numbers(&grid([3, 3, 3], [1.0; 3]).unwrap(), &Field::noise(Field::position(), 1)).iter().all(|&x| x == 0.0));
 }
 
 #[test]
@@ -873,4 +871,108 @@ fn cables_stay_in_their_block_and_out_of_everything() {
 #[test]
 fn the_result_never_changes() {
     assert_eq!(checksum::checksum(), checksum::EXPECTED);
+}
+
+#[test]
+fn sine_is_right_for_angles_of_any_size() {
+    let angles: [(f64, f64, f64); 9] = [
+        (1000000.0, -0.34999350217129294, 0.9367521275331447),
+        (-1234567.875, 0.4811407782643116, -0.8766433433792858),
+        (1000000000.0, 0.5458434494486996, 0.8378871813639024),
+        (1000000000000000.0, 0.8582727931702359, -0.5131937377869703),
+        (1e18, -0.9929693207404051, 0.11837199021871073),
+        (-3.3e25, -0.9901827625315095, 0.13977874225170428),
+        (1e100, -0.3806377310050287, 0.9247242387519338),
+        (5.319372648326541e255, 1.0, -4.687165924254628e-19),
+        (1.7976931348623157e308, 0.004961954789184062, -0.9999876894265599),
+    ];
+    for (x, sin, cos) in angles {
+        assert!((math::sin(x) - sin).abs() < 4e-16 && (math::cos(x) - cos).abs() < 4e-16, "{x}: {} {}", math::sin(x), math::cos(x));
+    }
+    // Both ways to do it agree where they meet.
+    for i in 0..1000 {
+        let x = 999_999.0 + f64::from(i) * 0.002;
+        assert!((math::sin(x) - x.sin()).abs() < 1e-14, "{x}");
+    }
+    assert!(math::sin(f64::INFINITY).is_nan() && math::cos(f64::NAN).is_nan());
+}
+
+#[test]
+fn mistakes_that_were_accepted_are_reported() {
+    let message = |error: Error| error.to_string();
+    let error = Attribute::arrays(1, &[u32::MAX, 2], Values::Int(vec![5])).unwrap_err();
+    assert_eq!(message(error), "the lengths of the arrays add up to 4294967297 values, and there are 1");
+    let error = grid([1, 2, 1], [1.0, f32::NAN, 1.0]).unwrap_err();
+    assert_eq!(message(error), "the grid has the spacing [1.0, NaN, 1.0]: it has to be finite, and so do the positions it gives");
+    assert!(matches!(grid([9, 1, 1], [3e38, 1.0, 1.0]), Err(Error::InvalidSpacing { .. })));
+    let error = grid([u32::MAX, u32::MAX, 1], [1.0; 3]).unwrap_err();
+    assert_eq!(message(error), "the grid has 18446744065119617025 points: that is more than fit in memory, or than 4294967295, which is the most there can be");
+    let line = grid([4, 1, 1], [1.0; 3]).unwrap();
+    let root = || Field::position().component(0).sqrt();
+    let error = delete(&line, Level::Point, &root()).unwrap_err();
+    assert_eq!(message(error), "the field that selects elements is NaN for point 0: compare it with a number, because comparisons with NaN are false");
+    assert_eq!(delete(&line, Level::Point, &root().greater(0.0)).unwrap().positions(), [-1.5, 0.0, 0.0, -0.5, 0.0, 0.0]);
+    let within = Some(Within { field: root(), step: 0.5 });
+    let error = grow(&checksum::start(), &checksum::pipes(), &Growth { within, ..checksum::growth() }).unwrap_err();
+    assert!(message(error).starts_with("the field of within is NaN at [-"));
+}
+
+#[test]
+fn adding_in_place_leaves_copies_alone() {
+    let mut g = two_triangles();
+    g.set_attribute(Level::Primitive, "side", floats(1, &[1.0, 2.0])).unwrap();
+    g.set_attribute(Level::Vertex, "list", Attribute::arrays(1, &[1, 0, 1, 0, 0, 0], Values::Int(vec![7, 8])).unwrap()).unwrap();
+    g.set_attribute(Level::Point, "size", floats(1, &[1.0; 4]).with_default(Values::Float(vec![3.0])).unwrap()).unwrap();
+    let before = g.clone();
+    let same = before.clone();
+    g.add_points(&[[5.0, 6.0, 7.0]]);
+    g.add_primitive(&[0, 1, 4], true).unwrap();
+    assert_eq!(before, same);
+    assert_eq!(g.positions()[12..], [5.0, 6.0, 7.0]);
+    assert_eq!(g.attribute(Level::Point, "size").unwrap().floats().unwrap()[3..], [1.0, 3.0]);
+    assert_eq!(g.attribute(Level::Primitive, "side").unwrap().floats().unwrap(), [1.0, 2.0, 0.0]);
+    let list = g.attribute(Level::Vertex, "list").unwrap();
+    assert_eq!((list.count(), list.range(2), list.range(8)), (9, 1..2, 2..2));
+}
+
+#[test]
+fn long_chains_stay_exact() {
+    let socket = |name: &str, at, out| Socket { name: name.into(), at, out, up: [0., 1., 0.], length: 0.0 };
+    let (start, end) = (socket("in", [0.0; 3], [-1., 0., 0.]), socket("end", [1., 0., 0.], [1., 0., 0.]));
+    let side = socket("end", [0.5, 0.0, 0.5], [0., 0., 1.]);
+    let piece = |name: &str, sockets| Piece { name: name.into(), sockets, ..Default::default() };
+    let kit = [piece("straight", vec![start.clone(), end]), piece("elbow", vec![start, side])];
+    let mut first = named(&[([0.0; 3], "straight")]);
+    first.set_attribute(Level::Point, "orient", floats(4, &[0.1, 0.2, 0.3, 0.9])).unwrap();
+    // Nothing fills space here, so a chain never ends.
+    let chain = grow(&first, &kit, &Growth { most: 2000, generations: 2000, retreat: 0, ..checksum::growth() }).unwrap();
+    assert_eq!(chain.count(Level::Point), 2001);
+    let names = chain.attribute(Level::Point, "name").unwrap().strings().unwrap();
+    let at: Vec<[f64; 3]> = chain.positions().chunks(3).map(|p| [0, 1, 2].map(|k| f64::from(p[k]))).collect();
+    for (i, two) in at.windows(2).enumerate() {
+        let distance = (0..3).map(|k| (two[1][k] - two[0][k]).powi(2)).sum::<f64>().sqrt();
+        let right = if names[i] == "straight" { 1.0 } else { 0.5f64.sqrt() };
+        assert!((distance - right).abs() < 1e-4, "{i}: {distance}");
+    }
+}
+
+#[test]
+fn growing_in_steps_loses_nothing_far_away() {
+    let socket = |x: f32, z: f32| Socket { name: "side".into(), at: [x * 0.35, 0.0, z * 0.35], out: [x, 0.0, z], up: [0., 1., 0.], length: 0.0 };
+    let solid = vec![Solid { center: [0.0; 3], size: [0.7, 0.1, 0.7] }];
+    let sockets = vec![socket(1.0, 0.0), socket(-1.0, 0.0), socket(0.0, 1.0), socket(0.0, -1.0)];
+    let kit = [Piece { name: "tile".into(), solid, sockets, ..Default::default() }];
+    let choices = vec![Choice { piece: "tile".into(), socket: "side".into(), turns: vec![0.0], weight: 1.0 }];
+    let rules = vec![Rule { from: "side".into(), along: Along::Middle, chance: 1.0.into(), choices }];
+    for x in [0.0, 300.1, 2000.1, 30000.1, 900000.1] {
+        let start = named(&[([x, 0.0, x * 0.77], "tile")]);
+        let growth = |generations| Growth { generations, rules: rules.clone(), most: 1000, retreat: 0, ..checksum::growth() };
+        assert_eq!(grow(&start, &kit, &growth(10)).unwrap().count(Level::Point), 221, "{x}");
+        // Where rounding is almost as much as a tile is thick, steps cannot be as good.
+        if x > 100_000.0 {
+            continue;
+        }
+        let steps = (0..10).fold(start, |g, _| grow(&g, &kit, &growth(1)).unwrap());
+        assert_eq!(steps.count(Level::Point), 221, "{x}");
+    }
 }

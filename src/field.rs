@@ -293,6 +293,9 @@ impl Field {
         if column.size != 1 {
             return Err(Error::SelectionSize { size: column.size });
         }
+        if let Some(number) = column.values.iter().position(|x| x.is_nan()) {
+            return Err(Error::InvalidSelection { level, number });
+        }
         Ok(column.values.iter().map(|&x| x != 0.0).collect())
     }
 }

@@ -6,10 +6,45 @@
 const HALF_PI_HIGH: f64 = 1.570_796_326_734_125_6;
 const HALF_PI_LOW: f64 = 6.077_100_506_506_192e-11;
 
+/// The bits of 2 / π, after 64 zeros.
+const TWO_OVER_PI: [u64; 21] = [
+    0, 0xA2F9_836E_4E44_1529, 0xFC27_57D1_F534_DDC0, 0xDB62_9599_3C43_9041,
+    0xFE51_63AB_DEBB_C561, 0xB724_6E3A_424D_D2E0, 0x0649_2EEA_09D1_921C, 0xFE1D_EB1C_B129_A73E,
+    0xE882_35F5_2EBB_4484, 0xE99C_7026_B45F_7E41, 0x3991_D639_8353_39F4, 0x9C84_5F8B_BDF9_283B,
+    0x1FF8_97FF_DE05_980F, 0xEF2F_118B_5A0A_6D1F, 0x6D36_7ECF_27CB_09B7, 0x4F46_3F66_9E5F_EA2D,
+    0x7527_BAC7_EBE5_F17B, 0x3D07_39F7_8A52_92EA, 0x6BFB_5FB1_1F8D_5D08, 0x5603_3046_FC7B_6BAB,
+    0xF0CF_BC20_9AF4_361D,
+];
+
 /// Splits an angle into quarter turns and a remainder of at most an eighth of a turn.
 fn reduce(x: f64) -> (i64, f64) {
+    if x.is_finite() && x.abs() >= 1e6 {
+        let (quarter, rest) = reduce_large(x.abs());
+        return if x < 0.0 { ((-quarter).rem_euclid(4), -rest) } else { (quarter, rest) };
+    }
     let quarter = (x * std::f64::consts::FRAC_2_PI + 0.5).floor();
     ((quarter as i64).rem_euclid(4), (x - quarter * HALF_PI_HIGH) - quarter * HALF_PI_LOW)
+}
+
+/// The same for large angles, where two numbers for half of π are not precise enough. It only
+/// multiplies by the bits of 2 / π that matter: those before them add whole turns.
+fn reduce_large(x: f64) -> (i64, f64) {
+    let exponent = (x.to_bits() >> 52) as usize;
+    let digits = x.to_bits() & ((1 << 52) - 1) | 1 << 52;
+    // An angle is its digits times 2 to the power of its exponent - 1075.
+    let first = exponent + 62 - 1075;
+    let word = |i: usize| {
+        let (word, shift) = (first / 64 + i, first % 64);
+        ((u128::from(TWO_OVER_PI[word]) << 64 | u128::from(TWO_OVER_PI[word + 1])) >> (64 - shift)) as u64
+    };
+    let low = u128::from(digits) * u128::from(word(2));
+    let middle = u128::from(digits) * u128::from(word(1)) + (low >> 64);
+    let high = digits.wrapping_mul(word(0)).wrapping_add((middle >> 64) as u64);
+    let turns = u128::from(high) << 64 | u128::from(middle as u64);
+    // The first two bits are the quarter, and the others a part of one, from -0.5 to 0.5.
+    let part = (turns << 2) as i128;
+    let quarter = (turns >> 126) as i64 + i64::from(part < 0);
+    (quarter % 4, part as f64 / (2.0 * (1u128 << 127) as f64) * std::f64::consts::FRAC_PI_2)
 }
 
 fn sin_near_zero(x: f64) -> f64 {

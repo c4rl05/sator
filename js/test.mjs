@@ -24,6 +24,7 @@ test('mistakes are reported', () => {
     assert.throws(() => grid(count), RangeError)
   }
   assert.throws(() => grid([5e9, 1, 1]), /has 5000000000 points, and it can have up to 22369621/)
+  assert.throws(() => grid([1000, 1, 1], [3e38, 1, 1]), /too large for 32 bits/)
   for (const spacing of [null, 1, [1, 1], [1, 1, '1'], [1, 1, NaN], [1, 1, 1e39]]) {
     assert.throws(() => grid([1, 1, 1], spacing), RangeError)
   }

@@ -5,7 +5,7 @@
 
 use crate::space::{Pose, V3, add, cross, dot, length, names, orients, positions, scale, sub, unit};
 use crate::{Attribute, Error, Field, Geometry, Level, Values, math};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod hang;
 pub use hang::{Hanging, hang};
@@ -132,13 +132,21 @@ struct Block {
     axes: [V3; 3],
     /// Half of the box around it with straight sides.
     around: V3,
+    /// How much of it can be shared when it only touches another.
+    touch: f64,
 }
 
 impl Block {
     fn new(solid: &Solid, pose: &Pose) -> Self {
         let half = solid.size.map(|s| f64::from(s).abs() * 0.5);
         let around = std::array::from_fn(|i| (0..3).map(|k| pose.axes[k][i].abs() * half[k]).sum());
-        Self { center: pose.apply(solid.center.map(f64::from)), half, axes: pose.axes, around }
+        let center = pose.apply(solid.center.map(f64::from));
+        // Positions have 32 bits, so far away this is more than the rounding of two of them. It
+        // stays a small part of the box, or boxes on top of each other would only touch.
+        let rounding = furthest(center) * f64::from(f32::EPSILON) * 2.0;
+        let thinnest = half.into_iter().fold(f64::MAX, f64::min) * 2.0;
+        let touch = rounding.min(thinnest * 0.25).max(TOUCH);
+        Self { center, half, axes: pose.axes, around, touch }
     }
 
     /// Whether they share more than `touch`.
@@ -157,6 +165,57 @@ impl Block {
         let edges = self.axes.into_iter().flat_map(|a| other.axes.map(|b| cross(a, b)));
         !faces.chain(edges).any(separates)
     }
+}
+
+/// Blocks by the cell where their center is, each with the number of its piece. A cell is as large
+/// as the largest block, so those that meet are in the same cell or in two that touch.
+struct Filled {
+    side: f64,
+    cells: BTreeMap<[i64; 3], Vec<(usize, Block)>>,
+}
+
+impl Filled {
+    fn new(kit: &[Piece]) -> Self {
+        let solids = kit.iter().flat_map(|piece| piece.solid.iter().chain(&piece.clearance));
+        let largest = solids.map(|solid| length(solid.size.map(f64::from))).fold(0.0, f64::max);
+        Self { side: largest * 1.001 + TOUCH, cells: BTreeMap::new() }
+    }
+
+    fn cell(&self, block: &Block) -> [i64; 3] {
+        // Far enough from the limit of whole numbers to have cells on both sides.
+        block.center.map(|x| (x / self.side).floor().clamp(-1e18, 1e18) as i64)
+    }
+
+    fn add(&mut self, number: usize, blocks: Vec<Block>) {
+        for block in blocks {
+            self.cells.entry(self.cell(&block)).or_default().push((number, block));
+        }
+    }
+
+    fn remove(&mut self, number: usize, blocks: &[Block]) {
+        for block in blocks {
+            if let Some(cell) = self.cells.get_mut(&self.cell(block)) {
+                cell.retain(|(other, _)| *other != number);
+            }
+        }
+    }
+
+    fn overlaps(&self, block: &Block) -> bool {
+        let [x, y, z] = self.cell(block);
+        (x - 1..=x + 1).flat_map(|x| (y - 1..=y + 1).map(move |y| [x, y])).any(|[x, y]| {
+            let row = self.cells.range([x, y, z - 1]..=[x, y, z + 1]);
+            row.flat_map(|(_, blocks)| blocks).any(|(_, other)| block.overlaps(other, block.touch.min(other.touch)))
+        })
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &(usize, Block)> {
+        self.cells.values().flatten()
+    }
+}
+
+/// The most that a place is from 0 along an axis.
+fn furthest(at: V3) -> f64 {
+    at.into_iter().fold(0.0, |most, x| most.max(x.abs()))
 }
 
 fn blocks(piece: &Piece, pose: &Pose) -> Vec<Block> {
@@ -207,16 +266,19 @@ struct Structure<'a> {
     /// The sockets of each piece of the kit. Their axes are along, up and out.
     frames: Vec<Vec<Pose>>,
     standing: Vec<Standing>,
-    /// What they fill, with the number of each.
-    filled: Vec<(usize, Block)>,
+    filled: Filled,
     /// The ids in use, if the pieces have them.
     ids: Option<BTreeSet<u32>>,
 }
 
 impl Structure<'_> {
-    fn fill(&mut self, number: usize) {
+    fn blocks(&self, number: usize) -> Vec<Block> {
         let Standing { piece, pose, .. } = &self.standing[number];
-        self.filled.extend(blocks(&self.kit[*piece], pose).into_iter().map(|block| (number, block)));
+        blocks(&self.kit[*piece], pose)
+    }
+
+    fn fill(&mut self, number: usize) {
+        self.filled.add(number, self.blocks(number));
     }
 
     /// Every socket of some pieces that can take another, in random order, so that no side is favored.
@@ -270,7 +332,7 @@ impl Structure<'_> {
         for (i, way) in shuffled(&ways[spot.rule], spot.seed).enumerate().skip(tried) {
             let pose = joined(at, up, out, way);
             let added = blocks(&self.kit[way.piece], &pose);
-            if added.iter().any(|a| self.filled.iter().any(|(_, b)| a.overlaps(b, TOUCH)))
+            if added.iter().any(|block| self.filled.overlaps(block))
                 || !is_within(growth, &added, out, spot.seed as i32)?
             {
                 continue;
@@ -289,7 +351,7 @@ impl Structure<'_> {
             let root = self.standing[spot.end].root;
             self.standing.push(Standing { piece, root, pose, id, joined: Some((spot, i + 1)), carries: 0, is_gone: false });
             self.standing[spot.end].carries += 1;
-            self.filled.extend(added.into_iter().map(|block| (number, block)));
+            self.filled.add(number, added);
             return Ok(Some(number));
         }
         Ok(None)
@@ -303,7 +365,7 @@ impl Structure<'_> {
             let Some((spot, tried)) = self.standing[end].joined.filter(|_| self.standing[end].carries == 0) else { break };
             self.standing[end].is_gone = true;
             self.standing[spot.end].carries -= 1;
-            self.filled.retain(|(number, _)| *number != end);
+            self.filled.remove(end, &self.blocks(end));
             gone.push((end, spot));
             if let Some(other) = self.join(spot, tried, growth, ways)? {
                 return Ok(Some(other));
@@ -374,8 +436,9 @@ pub fn grow(geometry: &Geometry, kit: &[Piece], growth: &Growth) -> Result<Geome
             }
         }
         if growth.retreat > 0 && added < growth.most {
+            let had_spots: BTreeSet<usize> = spots.iter().map(|spot| spot.end).collect();
             for &end in &ends {
-                if structure.standing[end].carries == 0 && spots.iter().any(|spot| spot.end == end) {
+                if structure.standing[end].carries == 0 && had_spots.contains(&end) {
                     next.extend(structure.retreat(end, growth, &ways)?);
                 }
             }
@@ -424,7 +487,7 @@ fn start<'a>(geometry: &Geometry, kit: &'a [Piece], frames: Vec<Vec<Pose>>) -> R
     let standing: Vec<_> = standing.collect();
     let count = standing.len();
     let used = ids.map(|ids| ids.iter().map(|&id| id as u32).collect());
-    let mut structure = Structure { kit, frames, standing, filled: Vec::new(), ids: used };
+    let mut structure = Structure { kit, frames, standing, filled: Filled::new(kit), ids: used };
     (0..count).for_each(|number| structure.fill(number));
     Ok(structure)
 }
@@ -468,7 +531,7 @@ fn check_step(kit: &[Piece], step: f64) -> Result<(), Error> {
 
 /// Checks that the pieces to grow from do not overlap each other.
 fn check_start(structure: &Structure) -> Result<(), Error> {
-    let largest = structure.standing.iter().flat_map(|s| s.pose.at).fold(0.0, |most: f64, x| most.max(x.abs()));
+    let largest = structure.standing.iter().map(|s| furthest(s.pose.at)).fold(0.0, f64::max);
     // Positions have 32 bits, so pieces that touch can share a little after they are rounded.
     let touch = TOUCH * 10.0 + largest * f64::from(f32::EPSILON) * 4.0;
     let side = |block: &Block, sign: f64| block.center[0] + sign * block.around[0];
@@ -493,11 +556,15 @@ fn joined(at: V3, up: V3, out: V3, way: &Way) -> Pose {
     let to = [cross(up, out), up, out];
     let from = &way.frame.axes;
     // From the axes of its socket to those of the other.
-    let axes = std::array::from_fn(|i| {
+    let [x, y, _] = std::array::from_fn(|i| {
         add(add(scale(to[0], from[0][i]), scale(to[1], from[1][i])), scale(to[2], from[2][i]))
     });
-    let turned = Pose { at: [0.0; 3], axes };
-    Pose { at: sub(at, turned.turn(way.frame.at)), axes }
+    // Each piece turns from the one before, so rounding would grow along a chain until nothing fits.
+    let x = scale(x, 1.0 / length(x));
+    let z = cross(x, y);
+    let z = scale(z, 1.0 / length(z));
+    let turned = Pose { at: [0.0; 3], axes: [x, cross(z, x), z] };
+    Pose { at: sub(at, turned.turn(way.frame.at)), axes: turned.axes }
 }
 
 /// How many parts each side of a solid is divided into, to check it. The middle is always checked.
@@ -510,7 +577,7 @@ fn is_within(growth: &Growth, blocks: &[Block], out: V3, id: i32) -> Result<bool
     let mut points: Vec<V3> = Vec::new();
     for block in blocks {
         // What only touches the limit is within it.
-        let half = block.half.map(|half| (half - TOUCH).max(0.0));
+        let half = block.half.map(|half| (half - block.touch).max(0.0));
         let parts = parts(block.half, within.step);
         let along = |k: usize, i: u32| scale(block.axes[k], half[k] * (f64::from(i) / parts[k] * 2.0 - 1.0));
         for z in 0..=parts[2] as u32 {
@@ -528,7 +595,11 @@ fn is_within(growth: &Growth, blocks: &[Block], out: V3, id: i32) -> Result<bool
 fn holds_at(field: &Field, points: &[V3], out: Option<V3>, id: i32) -> Result<bool, Error> {
     let out = out.map(|out| vec![out; points.len()]);
     let geometry = places_geometry(points, out.as_deref(), vec![id; points.len()])?;
-    Ok(field.selection(&geometry, Level::Point)?.iter().all(|&yes| yes))
+    match field.selection(&geometry, Level::Point) {
+        Ok(selection) => Ok(selection.iter().all(|&yes| yes)),
+        Err(Error::InvalidSelection { number, .. }) => Err(Error::InvalidWithin { at: points[number].map(|x| x as f32) }),
+        Err(error) => Err(error),
+    }
 }
 
 /// What fields can read here: some points, and the direction of a socket at each if there is one.

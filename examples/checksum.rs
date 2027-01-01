@@ -9,7 +9,7 @@ use sator::{Attribute, Field, Geometry, Level, Values};
 pub mod blocks;
 
 #[allow(dead_code)]
-pub const EXPECTED: u32 = 2434473026;
+pub const EXPECTED: u32 = 104639387;
 
 /// Pipes one unit long, that go on or turn.
 pub fn pipes() -> Vec<Piece> {
@@ -45,7 +45,7 @@ fn mix(sum: u32, values: &[f32]) -> u32 {
 pub extern "C" fn checksum() -> u32 {
     let p = Field::position;
     let set = |g, name, field: Field| set_attribute(&g, Level::Point, name, &field).unwrap();
-    let g = grid([20, 20, 30], [0.7, 0.9, 1.1]);
+    let g = grid([20, 20, 30], [0.7, 0.9, 1.1]).unwrap();
     let g = set(g, "id", Field::Number);
     let g = delete(&g, Level::Point, &Field::vector([p().component(0), p().component(1)]).length().less(3.0)).unwrap();
     let turn = Field::random(1, 9) * 6.0 + p().component(2) * 0.13;
@@ -65,7 +65,7 @@ pub extern "C" fn checksum() -> u32 {
     // A block far away, which uses fields for where pieces are, and ids.
     let block = blocks::block(1, [1_000_000, -7, 3]).unwrap();
     // The pipes on points that look along N, all moved, with normals that lean.
-    let points = set(grid([3, 2, 1], [9.1, 8.3, 1.0]), "N", Field::noise(p() * 0.3 + 0.2, 4) + [0.1, 0.2, 0.3]);
+    let points = set(grid([3, 2, 1], [9.1, 8.3, 1.0]).unwrap(), "N", Field::noise(p() * 0.3 + 0.2, 4) + [0.1, 0.2, 0.3]);
     let points = set(points, "pscale", Field::random(1, 2) + 0.5);
     let change = Transform { translate: [1.0, 2.0, 3.0], rotate: [10.0, 20.0, 30.0], scale: [1.1, 0.7, 1.3] };
     let copies = transform(&merge([&copy_to_points(&pipes, &points).unwrap(), &block]).unwrap(), &change).unwrap();

@@ -4,11 +4,20 @@ use crate::space::{Pose, V3, cross, length, multiply, names, orients, placing, p
 use crate::{Attribute, Error, Field, Geometry, Holds, Level, Meaning, Values, math};
 
 /// A box of points centered on the origin. X changes fastest, then Y, then Z.
-pub fn grid(count: [u32; 3], spacing: [f32; 3]) -> Geometry {
+pub fn grid(count: [u32; 3], spacing: [f32; 3]) -> Result<Geometry, Error> {
     let place = |axis: usize, i: u32| {
-        math::same_nan((i as f32 - (count[axis].max(1) - 1) as f32 * 0.5) * spacing[axis])
+        (i as f32 - (count[axis].max(1) - 1) as f32 * 0.5) * spacing[axis]
     };
-    let mut positions = Vec::with_capacity(count.iter().map(|&n| n as usize).product());
+    // The first position along an axis is the furthest from 0.
+    if !(0..3).all(|axis| spacing[axis].is_finite() && place(axis, 0).is_finite()) {
+        return Err(Error::InvalidSpacing { spacing });
+    }
+    // Points are numbered with 32 bits.
+    let total = count.iter().map(|&n| u128::from(n)).product();
+    let mut positions = Vec::new();
+    if total > u128::from(u32::MAX) || positions.try_reserve_exact(total as usize).is_err() {
+        return Err(Error::TooManyPoints { count: total });
+    }
     for z in 0..count[2] {
         for y in 0..count[1] {
             for x in 0..count[0] {
@@ -16,7 +25,7 @@ pub fn grid(count: [u32; 3], spacing: [f32; 3]) -> Geometry {
             }
         }
     }
-    Geometry::from_points(positions)
+    Ok(Geometry::from_points(positions))
 }
 
 /// Deletes the points or primitives where the field is not 0.
@@ -126,38 +135,49 @@ pub fn transform(geometry: &Geometry, transform: &Transform) -> Result<Geometry,
         q
     };
     let turn = multiply(about(2), multiply(about(1), about(0)));
-    placed(geometry, &Pose::from_quaternion(translate, turn), size)
+    let pose = Pose::from_quaternion(translate, turn);
+    geometry.clone().map_attributes(|level, name, attribute| {
+        let Some(floats) = moving(level, name, attribute)? else { return Ok(None) };
+        let mut floats = floats.to_vec();
+        place(attribute.meaning(), &mut floats, &pose, size);
+        Ok(Some(attribute.with_values(Values::Float(floats))))
+    })
 }
 
-/// A geometry scaled, and then put at a pose.
-fn placed(geometry: &Geometry, pose: &Pose, size: V3) -> Result<Geometry, Error> {
-    let turn = pose.quaternion();
-    let scaled = |v: V3| std::array::from_fn(|i| v[i] * size[i]);
-    geometry.clone().map_attributes(|level, name, attribute| {
-        let meaning = attribute.meaning();
-        let Some(expected) = meaning.placed_size() else { return Ok(None) };
-        let floats = attribute.floats().filter(|_| attribute.size() == expected);
-        let floats = floats.ok_or_else(|| {
-            let (name, size, holds) = (name.to_string(), attribute.size(), attribute.holds());
-            Error::InvalidMeaning { name, level, meaning, size, holds }
-        })?;
-        let wide = |v: &[f32]| [v[0], v[1], v[2]].map(f64::from);
-        let narrow = |x: f64| math::same_nan(x as f32);
-        let mut moved = Vec::with_capacity(floats.len());
-        for v in floats.chunks_exact(expected) {
-            match meaning {
-                Meaning::Position => moved.extend(pose.apply(scaled(wide(v))).map(narrow)),
-                Meaning::Vector => moved.extend(pose.turn(scaled(wide(v))).map(narrow)),
-                Meaning::Normal => {
-                    let normal = wide(v);
-                    let leaning = pose.turn(std::array::from_fn(|i| normal[i] / size[i]));
-                    moved.extend(unit(leaning).map_or([0.0; 3], |unit| scale(unit, length(normal))).map(narrow));
-                }
-                _ => moved.extend(multiply(turn, [v[0], v[1], v[2], v[3]].map(f64::from)).map(narrow)),
-            }
+/// The numbers of an attribute that moves with its geometry, or nothing if it stays the same.
+fn moving<'a>(level: Level, name: &str, attribute: &'a Attribute) -> Result<Option<&'a [f32]>, Error> {
+    let meaning = attribute.meaning();
+    let Some(expected) = meaning.placed_size() else { return Ok(None) };
+    let (size, holds) = (attribute.size(), attribute.holds());
+    match attribute.floats() {
+        Some(floats) if size == expected && holds == Holds::Floats => Ok(Some(floats)),
+        _ => Err(Error::InvalidMeaning { name: name.into(), level, meaning, size, holds }),
+    }
+}
+
+/// Scales the values of an attribute that moves, and then puts them at a pose.
+fn place(meaning: Meaning, values: &mut [f32], pose: &Pose, size: V3) {
+    let narrow = |x: f64| math::same_nan(x as f32);
+    if meaning == Meaning::Quaternion {
+        let turn = pose.quaternion();
+        for q in values.as_chunks_mut::<4>().0 {
+            *q = multiply(turn, q.map(f64::from)).map(narrow);
         }
-        Ok(Some(attribute.with_values(Values::Float(moved))))
-    })
+        return;
+    }
+    for v in values.as_chunks_mut::<3>().0 {
+        let wide = v.map(f64::from);
+        let scaled = || std::array::from_fn(|i| wide[i] * size[i]);
+        let moved = match meaning {
+            Meaning::Position => pose.apply(scaled()),
+            Meaning::Normal => {
+                let leaning = pose.turn(std::array::from_fn(|i| wide[i] / size[i]));
+                unit(leaning).map_or([0.0; 3], |unit| scale(unit, length(wide)))
+            }
+            _ => pose.turn(scaled()),
+        };
+        *v = moved.map(narrow);
+    }
 }
 
 /// The point attributes that say how a copy is placed, and so are not passed on to it.
@@ -195,11 +215,26 @@ pub fn copy_named_to_points(shapes: &[(&str, &Geometry)], points: &Geometry) -> 
 fn copies(shapes: &[&Geometry], points: &Geometry, chosen: &[usize]) -> Result<Geometry, Error> {
     let (poses, sizes) = (copy_poses(points)?, copy_sizes(points)?);
     // The empty shapes give the result the same attributes wherever the points are, and if none.
-    let mut parts: Vec<Geometry> = shapes.iter().map(|shape| shape.emptied()).collect();
-    for ((&shape, pose), size) in chosen.iter().zip(&poses).zip(sizes) {
-        parts.push(placed(shapes[shape], pose, size)?);
+    let empty: Vec<Geometry> = shapes.iter().map(|shape| shape.emptied()).collect();
+    let parts: Vec<&Geometry> = empty.iter().chain(chosen.iter().map(|&shape| shapes[shape])).collect();
+    // All the copies are made first, and then each one is moved where it is.
+    let mut result = Geometry::merged(&parts)?;
+    for level in [Level::Point, Level::Vertex, Level::Primitive] {
+        let names: Vec<String> = result.attributes(level).map(|(name, _)| name.into()).collect();
+        for name in names {
+            let mut first = 0;
+            for ((&shape, pose), &size) in chosen.iter().zip(&poses).zip(&sizes) {
+                let shape = shapes[shape];
+                if let Some(attribute) = shape.attribute(level, &name)
+                    && let Some(floats) = moving(level, &name, attribute)?
+                {
+                    let all = result.floats_mut(level, &name).expect("merged attributes have one type");
+                    place(attribute.meaning(), &mut all[first * attribute.size()..][..floats.len()], pose, size);
+                }
+                first += shape.count(level);
+            }
+        }
     }
-    let mut result = Geometry::merged(&parts.iter().collect::<Vec<_>>())?;
     let of_points = chosen.iter().enumerate();
     let from: Vec<u32> = of_points.flat_map(|(i, &shape)| std::iter::repeat_n(i as u32, shapes[shape].count(Level::Point))).collect();
     for (name, attribute) in points.attributes(Level::Point).filter(|(name, _)| !PLACING.contains(name)) {

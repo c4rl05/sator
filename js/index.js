@@ -17,6 +17,7 @@ export function grid(count, spacing = [1, 1, 1]) {
   if (points > MAX_POINTS) throw new RangeError(`the grid has ${points} points, and it can have up to ${MAX_POINTS}`)
   if (points === 0) return new Float32Array()
   const geometry = wasm.grid(...count, ...spacing)
+  if (!geometry) throw new RangeError('the positions of the grid are too large for 32 bits, or there is no memory for them')
   // A copy, because the memory is released and can move.
   const positions = new Float32Array(wasm.memory.buffer, wasm.positions(geometry), points * 3).slice()
   wasm.free(geometry)

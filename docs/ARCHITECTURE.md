@@ -1,6 +1,6 @@
 # Sator architecture
 
-The first version is built. See [First version](#first-version) for what it covers.
+This is the design. What is not built yet is marked as *planned*, and [First version](#first-version) lists what is.
 
 ## What Sator is
 
@@ -76,12 +76,12 @@ Rules, as in Houdini:
 
 - Every point has a position, `P`.
 - The same name can exist on more than one level. When one value is needed, the most specific level wins: vertex, then point, then primitive, then detail.
-- Moving an attribute from one level to another is an explicit operation, called promotion.
+- Moving an attribute from one level to another is an explicit operation, called promotion. *Planned.*
 - Standard names keep their Houdini meaning, including `P`, `N`, `Cd`, `Alpha`, `uv`, `pscale`, `scale`, `orient`, `up`, `v`, `id` and `name`.
 
 ### Groups
 
-A group is a named set of points, vertices, primitives or edges. Operations can be limited to a group.
+A group is a named set of points, vertices, primitives or edges. Operations keep groups up to date. *Planned:* limiting an operation to a group, and reading groups in fields.
 
 ### Numbers and identity
 
@@ -91,9 +91,9 @@ Elements are numbered from 0 with no gaps, so removing one renumbers those after
 
 An operation takes geometry and returns new geometry. Its inputs never change. Data that an operation leaves alone is shared with the result, not copied.
 
-Operations can be chained, and a chain can be described as data. That allows it to be saved, sent, edited and run without compiling Rust.
+Operations can be chained, by giving the result of one to the next.
 
-The saved format is JSON, fields included. Sator converts a chain to and from JSON text, and the application handles the files. Geometry is not saved as JSON: results stay as plain arrays.
+*Planned:* a chain described as data. That allows it to be saved, sent, edited and run without compiling Rust. The saved format is JSON, fields included. Sator converts a chain to and from JSON text, and the application handles the files. Geometry is not saved as JSON: results stay as plain arrays.
 
 ## Fields
 
@@ -117,7 +117,7 @@ Most operation settings accept a field in place of a fixed value. For example:
 
 This keeps the number of operations low. A tunnel, a checker pattern and a twist need no operations of their own: they are fields.
 
-A field reads attributes from the level it is evaluated on. Reading from another level requires promotion first, as in Houdini. Blender converts between levels automatically, and Sator does not.
+A field reads attributes from the level it is evaluated on. Reading from another level requires promotion first, as in Houdini, so until that is built it is not possible. Blender converts between levels automatically, and Sator does not.
 
 ## Kits
 
@@ -174,6 +174,8 @@ The same description, seed and version of Sator give the same result, bit for bi
 - There is no hidden state: no global random generator, clock or environment.
 - Seeds are 32-bit whole numbers. JavaScript cannot hold every 64-bit number exactly, so a larger seed could change when a saved chain passes through it.
 
+It has been checked on x86-64 and in WebAssembly. Other processors, such as ARM, should give the same but have not been tried.
+
 Work done on a GPU is outside this guarantee.
 
 ## Using it
@@ -181,7 +183,7 @@ Work done on a GPU is outside this guarantee.
 - **From Rust**, natively or compiled to WebAssembly as part of an application.
 - **From JavaScript**, with the `sator-wasm` package in `js`. It only creates grids for now.
 - **The caller decides when and where it runs.** Sator starts no threads by itself, and its work can run on a background thread.
-- **Results are plain arrays**, one per attribute, ready to be read directly or uploaded to a GPU.
+- **Results are plain arrays**, one per attribute, ready to be read directly. Points can be uploaded to a GPU as they are. *Planned:* triangles and normals for polygons.
 
 ## First version
 

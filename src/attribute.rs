@@ -103,14 +103,17 @@ impl Attribute {
     /// An array of any length for each element. `lengths` counts entries of `size` numbers.
     pub fn arrays(size: usize, lengths: &[u32], values: Values) -> Result<Self, Error> {
         let mut attribute = Self::new(size, values)?;
+        // The total can be too large for 32 bits.
+        let total: u64 = lengths.iter().map(|&length| u64::from(length)).sum();
+        let (expected, found) = (total.saturating_mul(size as u64), attribute.values.len());
+        if expected != found as u64 {
+            return Err(Error::ArrayLengths { expected, found });
+        }
         let mut offsets = vec![0];
         let mut end = 0;
         for length in lengths {
             end += length;
             offsets.push(end);
-        }
-        if end as usize * size != attribute.values.len() {
-            return Err(Error::ArrayLengths { expected: end as usize * size, found: attribute.values.len() });
         }
         attribute.default = attribute.default.empty_like();
         attribute.offsets = Some(Arc::new(offsets));
@@ -232,7 +235,12 @@ impl Attribute {
         let mut values = first.values.empty_like();
         let mut offsets = first.offsets.as_ref().map(|_| vec![0u32]);
         for (geometry, &(part, count)) in parts.iter().enumerate() {
-            let part = &part.cloned().unwrap_or_else(|| first.keep(&[]).extended(count));
+            let mut defaults = None;
+            let part = part.unwrap_or_else(|| {
+                let defaults = defaults.insert(first.keep(&[]));
+                defaults.extend(count);
+                defaults
+            });
             if (part.size, part.is_array(), part.values.holds()) != (first.size, first.is_array(), first.values.holds()) {
                 // For two arrays, what differs is what is in them.
                 let both = part.is_array() && first.is_array();
@@ -259,16 +267,21 @@ impl Attribute {
         Self { values: Arc::new(values), ..self.clone() }
     }
 
-    /// The same attribute with new elements at the end, which get the default.
-    pub(crate) fn extended(&self, added: usize) -> Self {
-        let mut values = (*self.values).clone();
-        let mut offsets = self.offsets.as_deref().cloned();
+    /// Adds elements at the end, which get the default.
+    pub(crate) fn extend(&mut self, added: usize) {
+        let values = Arc::make_mut(&mut self.values);
         for _ in 0..added {
             values.extend(&self.default, 0..self.default.len());
-            if let Some(offsets) = &mut offsets {
-                offsets.push((values.len() / self.size) as u32);
+            if let Some(offsets) = &mut self.offsets {
+                Arc::make_mut(offsets).push((values.len() / self.size) as u32);
             }
         }
-        Self { values: Arc::new(values), offsets: offsets.map(Arc::new), ..self.clone() }
+    }
+
+    pub(crate) fn floats_mut(&mut self) -> Option<&mut [f32]> {
+        match Arc::make_mut(&mut self.values) {
+            Values::Float(v) => Some(v),
+            _ => None,
+        }
     }
 }
