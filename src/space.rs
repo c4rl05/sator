@@ -24,6 +24,10 @@ pub(crate) fn cross(a: V3, b: V3) -> V3 {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
+pub(crate) fn length(v: V3) -> f64 {
+    dot(v, v).sqrt()
+}
+
 /// Where something is and how it is turned, as the directions of its axes.
 #[derive(Clone, Copy)]
 pub(crate) struct Pose {
@@ -70,7 +74,7 @@ impl Pose {
 
 /// The same direction with length 1, or nothing if it has no direction.
 pub(crate) fn unit(v: V3) -> Option<V3> {
-    let length = dot(v, v).sqrt();
+    let length = length(v);
     (length > 1e-6).then(|| scale(v, 1.0 / length))
 }
 
@@ -104,7 +108,7 @@ pub(crate) fn placing<const N: usize>(geometry: &Geometry, name: &'static str) -
     Ok(Some(numbers.chunks_exact(N).map(|v| std::array::from_fn(|i| f64::from(v[i]))).collect()))
 }
 
-pub(crate) fn places(geometry: &Geometry) -> Result<Vec<V3>, Error> {
+pub(crate) fn positions(geometry: &Geometry) -> Result<Vec<V3>, Error> {
     Ok(placing(geometry, "P")?.expect("every point has a position"))
 }
 
@@ -113,11 +117,11 @@ pub(crate) fn orients(geometry: &Geometry) -> Result<Option<Vec<[f64; 4]>>, Erro
 }
 
 /// What each point is called.
-pub(crate) fn names(geometry: &Geometry) -> Result<Vec<String>, Error> {
+pub(crate) fn names(geometry: &Geometry) -> Result<&[String], Error> {
     let count = geometry.count(Level::Point);
     if count == 0 {
-        return Ok(Vec::new());
+        return Ok(&[]);
     }
     let name = geometry.attribute(Level::Point, "name").filter(|name| name.size() == 1 && !name.is_array());
-    Ok(name.and_then(Attribute::strings).ok_or(Error::UnnamedPoints)?.to_vec())
+    name.and_then(Attribute::strings).ok_or(Error::UnnamedPoints)
 }

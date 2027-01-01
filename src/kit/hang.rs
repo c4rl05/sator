@@ -1,7 +1,7 @@
 //! Lines that hang between the pieces of a structure, such as cables and ropes.
 
-use super::{Along, Block, Growth, MOST_CHECKS, Piece, Rule, Structure, TOUCH, V3, add, check_kit, dot, frames, scale, selection, sub};
-use super::{check_step_size, places_geometry, start};
+use super::{Along, Block, Joints, MOST_CHECKS, Piece, Structure, TOUCH, check_kit, check_step_size, frames, holds_at, start};
+use crate::space::{V3, add, dot, length, scale, sub};
 use crate::{Error, Field, Geometry, Level, math};
 
 /// The most straight parts of a line.
@@ -60,21 +60,11 @@ pub fn hang(geometry: &Geometry, kit: &[Piece], hanging: &Hanging) -> Result<Geo
         None => None,
     };
     let frames = kit.iter().map(frames).collect::<Result<Vec<_>, _>>()?;
-    let rule = Rule { from: hanging.from.clone(), along: hanging.along, chance: hanging.chance.clone(), places: vec![] };
-    let places = Growth {
-        seed: hanging.seed,
-        rules: vec![rule],
-        most: 0,
-        generations: 0,
-        retreat: 0,
-        from: None,
-        within: None,
-        step: hanging.step,
-        inherit: vec![],
-    };
-    let structure = start(geometry, kit, &frames, &places)?;
+    let joints = Joints { from: &hanging.from, along: hanging.along, chance: &hanging.chance };
+    joints.check(kit)?;
+    let structure = start(geometry, kit, frames)?;
     let all: Vec<usize> = (0..structure.standing.len()).collect();
-    let ends: Vec<End> = structure.spots(&all)?.into_iter().map(|spot| {
+    let ends: Vec<End> = structure.spots(hanging.seed, &[joints], &all)?.into_iter().map(|spot| {
         let (at, _, out) = structure.place(spot);
         End { piece: spot.end, seed: spot.seed, at, leaves: add(at, scale(out, hanging.radius)) }
     }).collect();
@@ -103,12 +93,7 @@ pub fn hang(geometry: &Geometry, kit: &[Piece], hanging: &Hanging) -> Result<Geo
         let [least, most] = hanging.slack;
         let slack = least + (most - least) * math::unit(math::hash(&[seed, 6]));
         let line = curve(a.leaves, b.leaves, slack, hanging.segments);
-        if goes_through(&line, hanging.radius, [a.piece, b.piece], &structure) {
-            continue;
-        }
-        if let Some(within) = &hanging.within
-            && !is_within(within, &line, hanging, seed as i32)?
-        {
+        if goes_through(&line, hanging.radius, [a.piece, b.piece], &structure) || !is_within(hanging, &line, seed as i32)? {
             continue;
         }
         (is_used[i], is_used[j]) = (true, true);
@@ -132,7 +117,7 @@ fn check(hanging: &Hanging) -> Result<(), Error> {
             return Err(Error::InvalidRange { name, low, high });
         }
     }
-    if !(hanging.radius.is_finite() && hanging.radius > 0.0) {
+    if !math::is_positive(hanging.radius) {
         return Err(Error::InvalidRadius { value: hanging.radius });
     }
     if !(2..=MOST_SEGMENTS).contains(&hanging.segments) {
@@ -148,15 +133,16 @@ fn check(hanging: &Hanging) -> Result<(), Error> {
     Ok(())
 }
 
-fn length(v: V3) -> f64 {
-    dot(v, v).sqrt()
+/// A place on the straight line from `a`, at 0, to `b`, at 1.
+fn between(a: V3, b: V3, t: f64) -> V3 {
+    add(scale(a, 1.0 - t), scale(b, t))
 }
 
 /// The points of a line between two places, longer than straight by a part of its length.
 fn curve(a: V3, b: V3, slack: f64, segments: u32) -> Vec<V3> {
     let point = |sag: f64, i: u32| {
         let t = f64::from(i) / f64::from(segments);
-        let straight = add(scale(a, 1.0 - t), scale(b, t));
+        let straight = between(a, b, t);
         [straight[0], straight[1] - 4.0 * sag * t * (1.0 - t), straight[2]]
     };
     let straight = length(sub(b, a));
@@ -178,8 +164,7 @@ fn goes_through(line: &[V3], radius: f64, own: [usize; 2], structure: &Structure
     // The box around some points, as its lowest and highest corner.
     let around = |points: &[V3]| {
         points.iter().fold((points[0], points[0]), |(low, high), p| {
-            let pick = |from: V3, is_past: fn(&f64, &f64) -> bool| std::array::from_fn(|i| if is_past(&p[i], &from[i]) { p[i] } else { from[i] });
-            (pick(low, f64::lt), pick(high, f64::gt))
+            (std::array::from_fn(|i| low[i].min(p[i])), std::array::from_fn(|i| high[i].max(p[i])))
         })
     };
     let near = |(low, high): &(V3, V3), block: &Block| {
@@ -196,13 +181,13 @@ fn goes_through(line: &[V3], radius: f64, own: [usize; 2], structure: &Structure
         let hit = |(two, around): (&[V3], &(V3, V3))| near(around, block) && distance(block, two[0], two[1]) < least;
         near(&all, block) && line.windows(2).zip(&each).any(hit)
     };
-    let others = structure.filled.iter().filter(|(number, _)| !own.contains(number));
-    others.map(|(_, block)| block).any(hits)
-        || own.iter().any(|&number| {
-            let standing = &structure.standing[number];
-            // A place can be inside the clearance of its own piece.
-            structure.kit[standing.piece].solid.iter().any(|solid| hits(&Block::new(solid, &standing.pose)))
-        })
+    let through_own = own.iter().any(|&number| {
+        let standing = &structure.standing[number];
+        // A place can be inside the clearance of its own piece.
+        structure.kit[standing.piece].solid.iter().any(|solid| hits(&Block::new(solid, &standing.pose)))
+    });
+    // Most lines that are not made go through their own pieces, so those come first.
+    through_own || structure.filled.iter().any(|(number, block)| !own.contains(number) && hits(block))
 }
 
 /// From a box to a straight line between two points, or 0 if they meet.
@@ -214,7 +199,7 @@ fn distance(block: &Block, a: V3, b: V3) -> f64 {
     let beyond = |t: f64| -> V3 {
         std::array::from_fn(|i| {
             let x = from[i] + along[i] * t;
-            if x > block.half[i] { x - block.half[i] } else if x < -block.half[i] { x + block.half[i] } else { 0.0 }
+            x - x.clamp(-block.half[i], block.half[i])
         })
     };
     // The distance goes down and then up along the line, so halving finds the lowest place.
@@ -223,30 +208,29 @@ fn distance(block: &Block, a: V3, b: V3) -> f64 {
         let middle = (low + high) * 0.5;
         if dot(beyond(middle), along) < 0.0 { low = middle } else { high = middle }
     }
-    [0.0, low, high, 1.0].map(|t| length(beyond(t))).into_iter().fold(f64::MAX, |least, x| if x < least { x } else { least })
+    [0.0, low, high, 1.0].map(|t| length(beyond(t))).into_iter().fold(f64::MAX, f64::min)
 }
 
 /// Checks the middle of the line and the sides of it, as far as its radius in each direction.
-fn is_within(field: &Field, line: &[V3], hanging: &Hanging, id: i32) -> Result<bool, Error> {
+fn is_within(hanging: &Hanging, line: &[V3], id: i32) -> Result<bool, Error> {
+    let Some(field) = &hanging.within else { return Ok(true) };
     let radius = hanging.radius - TOUCH.min(hanging.radius * 0.5);
     let mut points = Vec::new();
-    for two in line.windows(2) {
+    for (number, two) in line.windows(2).enumerate() {
         let parts = (length(sub(two[1], two[0])) / hanging.step).ceil().max(1.0) as u32;
-        for i in 0..=parts {
-            let t = f64::from(i) / f64::from(parts);
-            let at = add(scale(two[0], 1.0 - t), scale(two[1], t));
-            points.push((at, [0.0; 3]));
+        // Each part starts where the one before it ends.
+        for i in u32::from(number > 0)..=parts {
+            let at = between(two[0], two[1], f64::from(i) / f64::from(parts));
+            points.push(at);
             for axis in 0..3 {
                 for side in [-radius, radius] {
                     let mut beside = at;
                     beside[axis] += side;
-                    points.push((beside, [0.0; 3]));
+                    points.push(beside);
                 }
             }
         }
     }
-    let mut geometry = places_geometry(&points, vec![id; points.len()])?;
     // Lines have no direction of their own to read.
-    geometry.remove_attribute(Level::Point, "N");
-    Ok(selection(field, &geometry)?.iter().all(|&yes| yes))
+    holds_at(field, &points, None, id)
 }

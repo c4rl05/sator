@@ -262,6 +262,22 @@ fn texts(values: &[&str]) -> Attribute {
     Attribute::new(1, Values::String(values.iter().map(|x| x.to_string()).collect())).unwrap()
 }
 
+/// Points that say which piece stands there.
+fn named(places: &[([f32; 3], &str)]) -> Geometry {
+    let mut g = Geometry::from_points(places.iter().map(|(at, _)| *at).collect());
+    g.set_attribute(Level::Point, "name", texts(&places.iter().map(|(_, name)| *name).collect::<Vec<_>>())).unwrap();
+    g
+}
+
+/// Turns something by a quaternion, apart from how the library does it.
+fn turned(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let axis = [q[0], q[1], q[2]];
+    let t = cross(axis, v).map(|x| x * 2.0);
+    let s = cross(axis, t);
+    std::array::from_fn(|k| v[k] + q[3] * t[k] + s[k])
+}
+
 fn assert_close(a: &[f32], b: &[f32]) {
     assert!(a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5), "{a:?} is not {b:?}");
 }
@@ -447,8 +463,7 @@ fn rails_take_several_pieces_as_far_apart_as_their_clearance_needs() {
             sockets: vec![socket("base", [0., -1., 0.], [0., 0., -1.], 0.0)],
         },
     ];
-    let mut shelf = Geometry::from_points(vec![[10.0, 0.0, 0.0]]);
-    shelf.set_attribute(Level::Point, "name", Attribute::new(1, Values::String(vec!["shelf".into()])).unwrap()).unwrap();
+    let shelf = named(&[([10.0, 0.0, 0.0], "shelf")]);
     let vases = |along, chance: Field, within| {
         let place = Place { piece: "vase".into(), socket: "base".into(), turns: vec![0.0], weight: 1.0 };
         let rules = vec![Rule { from: "top".into(), along, chance, places: vec![place] }];
@@ -483,8 +498,7 @@ fn nothing_thicker_than_the_step_is_missed() {
         Piece { name: "pole".into(), solid: solid([8.0, 0.2, 0.2]), sockets: vec![socket("in", [-1., 0., 0.])], ..Default::default() },
         Piece { name: "light".into(), clearance: solid([8.0, 0.2, 0.2]), sockets: vec![socket("in", [-1., 0., 0.])], ..Default::default() },
     ];
-    let mut wall = Geometry::from_points(vec![[0.0; 3]]);
-    wall.set_attribute(Level::Point, "name", Attribute::new(1, Values::String(vec!["wall".into()])).unwrap()).unwrap();
+    let wall = named(&[([0.0; 3], "wall")]);
     let added = |piece: &str, step, within: Field| {
         let place = Place { piece: piece.into(), socket: "in".into(), turns: vec![0.0], weight: 1.0 };
         let rules = vec![Rule { from: "hole".into(), along: Along::Middle, chance: 1.0.into(), places: vec![place] }];
@@ -510,10 +524,9 @@ fn a_structure_follows_id_and_not_the_order_of_its_pieces() {
     let places = [[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [0.0, 20.0, 0.0], [0.0, 0.0, 3.0]];
     let growth = Growth { most: 10000, generations: 8, ..checksum::growth() };
     let from = |order: [usize; 4]| {
-        let mut start = Geometry::from_points(order.map(|i| places[i]).to_vec());
-        let attribute = |values| Attribute::new(1, values).unwrap();
-        start.set_attribute(Level::Point, "name", attribute(Values::String(vec!["cross".into(); 4]))).unwrap();
-        start.set_attribute(Level::Point, "id", attribute(Values::Int(order.map(|i| 70 - i as i32).to_vec()))).unwrap();
+        let mut start = named(&order.map(|i| (places[i], "cross")));
+        let ids = Attribute::new(1, Values::Int(order.map(|i| 70 - i as i32).to_vec())).unwrap();
+        start.set_attribute(Level::Point, "id", ids).unwrap();
         let g = grow(&start, &checksum::pipes(), &growth).unwrap();
         let ids = g.attribute(Level::Point, "id").unwrap().ints().unwrap().to_vec();
         assert_eq!(ids[..4], order.map(|i| 70 - i as i32));
@@ -566,9 +579,7 @@ fn mistakes_in_a_kit_are_reported() {
     assert_eq!(wrong(&|_, _, g| g.rules[0].chance = Field::position()), "the chance for end has size 3: it has to be 1, such as one component or the length");
     assert_eq!(wrong(&|_, _, g| g.rules[0].chance = Field::attribute("v")), "there is no point attribute named v: the point level has N, P, id");
     let at = |s: &mut Geometry, places: Vec<[f32; 3]>| {
-        let names = vec!["cross".to_string(); places.len()];
-        *s = Geometry::from_points(places);
-        s.set_attribute(Level::Point, "name", Attribute::new(1, Values::String(names)).unwrap()).unwrap();
+        *s = named(&places.into_iter().map(|at| (at, "cross")).collect::<Vec<_>>());
     };
     assert_eq!(wrong(&|s, _, _| at(s, vec![[0.0; 3], [5.0, f32::NAN, 0.0]])), "the point attribute P is not finite for point 1: nothing can be placed there");
     assert_eq!(wrong(&|s, _, _| at(s, vec![[9.0; 3], [0.5, 0.5, 0.0], [0.0; 3]])), "the pieces at point 1 and point 2 overlap: remove or move one of them before growing");
@@ -576,24 +587,16 @@ fn mistakes_in_a_kit_are_reported() {
     let mut touching = Geometry::default();
     at(&mut touching, (0..50).map(|i| [30000.1 + i as f32, 0.0, 0.0]).collect());
     assert!(grow(&touching, &kit, &Growth { generations: 0, ..growth.clone() }).is_ok());
-    let turned = Attribute::new(3, Values::Float(vec![0.0; 3])).unwrap();
-    assert_eq!(wrong(&|s, _, _| s.set_attribute(Level::Point, "orient", turned.clone()).unwrap()), "the point attribute orient has to hold floats with size 4, and this holds floats with size 3");
+    assert_eq!(wrong(&|s, _, _| s.set_attribute(Level::Point, "orient", floats(3, &[0.0; 3])).unwrap()), "the point attribute orient has to hold floats with size 4, and this holds floats with size 3");
 }
 
 /// Some blocks of the same world, with positions from the middle of the first.
 fn neighbors(numbers: &[[i32; 3]]) -> Geometry {
-    let (mut positions, mut names, mut orients) = (vec![], vec![], vec![]);
-    for &number in numbers {
-        let block = blocks::block(1, number).unwrap();
-        let away: [f32; 3] = std::array::from_fn(|i| ((number[i] - numbers[0][i]) as f64 * blocks::SIDE) as f32);
-        positions.extend(block.positions().chunks(3).map(|p| [0, 1, 2].map(|i| p[i] + away[i])));
-        names.extend_from_slice(block.attribute(Level::Point, "name").unwrap().strings().unwrap());
-        orients.extend_from_slice(block.attribute(Level::Point, "orient").unwrap().floats().unwrap());
-    }
-    let mut g = Geometry::from_points(positions);
-    g.set_attribute(Level::Point, "name", Attribute::new(1, Values::String(names)).unwrap()).unwrap();
-    g.set_attribute(Level::Point, "orient", Attribute::new(4, Values::Float(orients)).unwrap()).unwrap();
-    g
+    let moved = |&number: &[i32; 3]| {
+        let translate = std::array::from_fn(|i| (number[i] - numbers[0][i]) as f64 * blocks::SIDE);
+        transform(&blocks::block(1, number).unwrap(), &Transform { translate, ..Default::default() }).unwrap()
+    };
+    merge(&numbers.iter().map(moved).collect::<Vec<_>>()).unwrap()
 }
 
 #[test]
@@ -670,10 +673,8 @@ fn the_path_through_the_world_stays_clear() {
                 // Many points along it, turned like the piece.
                 for step in 0..=100 {
                     let v = [solid.center[0] + solid.size[0] * (step as f32 / 100.0 - 0.5), solid.center[1], solid.center[2]];
-                    let t = [q[1] * v[2] - q[2] * v[1], q[2] * v[0] - q[0] * v[2], q[0] * v[1] - q[1] * v[0]].map(|x| x * 2.0);
-                    let x = p[0] + v[0] + q[3] * t[0] + q[1] * t[2] - q[2] * t[1];
-                    let y = p[1] + v[1] + q[3] * t[1] + q[2] * t[0] - q[0] * t[2];
-                    assert!((x * x + y * y).sqrt() > blocks::CLEAR as f32 - 0.02, "{} at {p:?}", piece.name);
+                    let [x, y, _] = turned(q, v);
+                    assert!(((p[0] + x).powi(2) + (p[1] + y).powi(2)).sqrt() > blocks::CLEAR as f32 - 0.02, "{} at {p:?}", piece.name);
                 }
             }
         }
@@ -691,9 +692,7 @@ fn posts(places: &[([f32; 3], &str)]) -> (Geometry, Vec<Piece>) {
         Piece { name: "curb".into(), solid: solid([0.1, 1.0, 2.0]), ..Default::default() },
         Piece { name: "air".into(), clearance: solid([0.1, 3.0, 2.0]), ..Default::default() },
     ];
-    let mut g = Geometry::from_points(places.iter().map(|(at, _)| *at).collect());
-    g.set_attribute(Level::Point, "name", texts(&places.iter().map(|(_, name)| *name).collect::<Vec<_>>())).unwrap();
-    (g, kit)
+    (named(places), kit)
 }
 
 fn hanging() -> Hanging {
@@ -857,11 +856,7 @@ fn cables_stay_in_their_block_and_out_of_everything() {
                         let away = [0, 1, 2].map(|k| at[k] - p[k]);
                         // Turned back to the space of the piece.
                         let q = [-orients[i * 4], -orients[i * 4 + 1], -orients[i * 4 + 2], orients[i * 4 + 3]];
-                        let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-                        let u = [q[0], q[1], q[2]];
-                        let t = cross(u, away).map(|x| x * 2.0);
-                        let s = cross(u, t);
-                        let local: [f32; 3] = std::array::from_fn(|k| away[k] + q[3] * t[k] + s[k]);
+                        let local = turned(q, away);
                         for solid in &kit.iter().find(|piece| piece.name == names[i]).unwrap().solid {
                             let beyond = [0, 1, 2].map(|k| ((local[k] - solid.center[k]).abs() - solid.size[k] * 0.5).max(0.0));
                             let distance = beyond.iter().map(|x| x * x).sum::<f32>().sqrt();

@@ -12,6 +12,8 @@ pub enum Level {
     Detail,
 }
 
+const LEVELS: [Level; 4] = [Level::Point, Level::Vertex, Level::Primitive, Level::Detail];
+
 impl fmt::Display for Level {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -79,15 +81,12 @@ impl Geometry {
 
     /// Adds points at the end. They get the default of each attribute.
     pub fn add_points(&mut self, positions: &[[f32; 3]]) {
-        let first = self.point_count;
+        let mut all = self.positions().to_vec();
+        all.extend_from_slice(positions.as_flattened());
         self.point_count += positions.len();
         self.attributes[0].values_mut().for_each(|attribute| *attribute = attribute.extended(positions.len()));
         self.groups[0].values_mut().for_each(|group| Arc::make_mut(group).resize(self.point_count, false));
-        let mut all = self.positions()[..first * 3].to_vec();
-        all.extend_from_slice(positions.as_flattened());
-        let old = &self.attributes[0]["P"];
-        let position = Attribute::new(3, Values::Float(all)).and_then(|new| new.with_default(old.default().clone()));
-        let position = position.expect("positions have 3 numbers").with_meaning(old.meaning());
+        let position = self.attributes[0]["P"].with_values(Values::Float(all));
         self.attributes[0].insert("P".into(), position);
     }
 
@@ -140,11 +139,10 @@ impl Geometry {
 
     /// The error for an attribute that is not on a level.
     pub(crate) fn missing(&self, name: &str, level: Level) -> Error {
-        let levels = [Level::Point, Level::Vertex, Level::Primitive, Level::Detail];
         Error::MissingAttribute {
             name: name.into(),
             level,
-            other_levels: levels.into_iter().filter(|&other| self.attribute(other, name).is_some()).collect(),
+            other_levels: LEVELS.into_iter().filter(|&other| self.attribute(other, name).is_some()).collect(),
             available: self.attributes(level).map(|(name, _)| name.into()).collect(),
         }
     }
@@ -226,8 +224,7 @@ impl Geometry {
     /// Several geometries as one.
     pub(crate) fn merged(parts: &[&Self]) -> Result<Self, Error> {
         let mut merged = Self::default();
-        let levels = [Level::Point, Level::Vertex, Level::Primitive, Level::Detail];
-        for level in levels {
+        for level in LEVELS {
             let names: BTreeSet<&String> = parts.iter().flat_map(|part| part.attributes[level as usize].keys()).collect();
             for name in names {
                 let all = parts.iter().map(|part| (part.attribute(level, name), part.count(level)));
@@ -240,7 +237,7 @@ impl Geometry {
                 merged.attributes[level as usize].insert(name.clone(), Attribute::merged(name, level, &all)?);
             }
         }
-        for level in &levels[..3] {
+        for level in &LEVELS[..3] {
             let names: BTreeSet<&String> = parts.iter().flat_map(|part| part.groups[*level as usize].keys()).collect();
             for name in names {
                 let members = parts.iter().flat_map(|part| match part.group(*level, name) {
@@ -279,7 +276,7 @@ impl Geometry {
         mut self,
         change: impl Fn(Level, &str, &Attribute) -> Result<Option<Attribute>, Error>,
     ) -> Result<Self, Error> {
-        for level in [Level::Point, Level::Vertex, Level::Primitive, Level::Detail] {
+        for level in LEVELS {
             for (name, attribute) in &mut self.attributes[level as usize] {
                 if let Some(changed) = change(level, name, attribute)? {
                     *attribute = changed;

@@ -4,7 +4,7 @@ use std::fmt;
 /// What went wrong, and how to fix it when there is a clear way.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Error {
-    /// A field reads an attribute that its level does not have.
+    /// An attribute that is not on the level where it is read.
     MissingAttribute {
         name: String,
         level: Level,
@@ -258,7 +258,7 @@ impl fmt::Display for Error {
                 f,
                 "the {level} attribute {name} means {meaning:?}, which needs floats with size {}, and it holds {holds} \
                  with size {size}: change its meaning or its values",
-                if *meaning == Meaning::Quaternion { 4 } else { 3 }
+                meaning.placed_size().unwrap_or_default()
             ),
             Error::MergeType { name, level, first, geometry, found } => write!(
                 f,

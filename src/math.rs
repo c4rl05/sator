@@ -111,3 +111,8 @@ pub(crate) fn noise(p: [f64; 3], seed: u32) -> f64 {
     };
     mix(plane(0), plane(1), fade[2])
 }
+
+/// Whether it is finite and above 0, as sizes and distances have to be.
+pub(crate) fn is_positive(x: f64) -> bool {
+    x.is_finite() && x > 0.0
+}

@@ -1,6 +1,6 @@
 //! Operations take geometry and return new geometry. Their inputs never change.
 
-use crate::space::{Pose, V3, cross, dot, multiply, names, orients, places, placing, scale, towards, unit};
+use crate::space::{Pose, V3, cross, length, multiply, names, orients, placing, positions, scale, towards, unit};
 use crate::{Attribute, Error, Field, Geometry, Holds, Level, Meaning, Values, math};
 
 /// A box of points centered on the origin. X changes fastest, then Y, then Z.
@@ -27,11 +27,7 @@ pub fn delete(geometry: &Geometry, level: Level, selection: &Field) -> Result<Ge
     if !matches!(level, Level::Point | Level::Primitive) {
         return Err(Error::CannotDelete { level });
     }
-    let selection = selection.evaluate(geometry, level)?;
-    if selection.size != 1 {
-        return Err(Error::SelectionSize { size: selection.size });
-    }
-    let delete: Vec<bool> = selection.values.iter().map(|&x| x != 0.0).collect();
+    let delete = selection.selection(geometry, level)?;
     if !delete.contains(&true) {
         return Ok(geometry.clone());
     }
@@ -76,10 +72,10 @@ pub fn set_attribute(geometry: &Geometry, level: Level, name: &str, value: &Fiel
     } else {
         Values::Float(column.values.iter().map(|&x| math::same_nan(x as f32)).collect())
     };
-    let mut attribute = Attribute::new(column.size, values)?;
-    if let Some(existing) = existing {
-        attribute = attribute.with_meaning(existing.meaning()).with_default(existing.default().clone())?;
-    }
+    let attribute = match existing {
+        Some(existing) => existing.with_values(values),
+        None => Attribute::new(column.size, values)?,
+    };
     let mut result = geometry.clone();
     result.set_attribute(level, name, attribute)?;
     Ok(result)
@@ -120,7 +116,7 @@ pub fn transform(geometry: &Geometry, transform: &Transform) -> Result<Geometry,
     if !translate.iter().chain(&rotate).all(|x| x.is_finite()) {
         return Err(Error::InvalidTransform);
     }
-    if let Some(&value) = size.iter().find(|&&size| !is_scale(size)) {
+    if let Some(&value) = size.iter().find(|&&size| !math::is_positive(size)) {
         return Err(Error::InvalidScale { value, point: None });
     }
     let about = |axis: usize| {
@@ -133,46 +129,34 @@ pub fn transform(geometry: &Geometry, transform: &Transform) -> Result<Geometry,
     placed(geometry, &Pose::from_quaternion(translate, turn), size)
 }
 
-fn is_scale(size: f64) -> bool {
-    size.is_finite() && size > 0.0
-}
-
 /// A geometry scaled, and then put at a pose.
 fn placed(geometry: &Geometry, pose: &Pose, size: V3) -> Result<Geometry, Error> {
     let turn = pose.quaternion();
     let scaled = |v: V3| std::array::from_fn(|i| v[i] * size[i]);
     geometry.clone().map_attributes(|level, name, attribute| {
         let meaning = attribute.meaning();
-        let expected = match meaning {
-            Meaning::Position | Meaning::Vector | Meaning::Normal => 3,
-            Meaning::Quaternion => 4,
-            Meaning::None | Meaning::Color | Meaning::TextureCoordinate => return Ok(None),
-        };
+        let Some(expected) = meaning.placed_size() else { return Ok(None) };
         let floats = attribute.floats().filter(|_| attribute.size() == expected);
         let floats = floats.ok_or_else(|| {
             let (name, size, holds) = (name.to_string(), attribute.size(), attribute.holds());
             Error::InvalidMeaning { name, level, meaning, size, holds }
         })?;
         let wide = |v: &[f32]| [v[0], v[1], v[2]].map(f64::from);
+        let narrow = |x: f64| math::same_nan(x as f32);
         let mut moved = Vec::with_capacity(floats.len());
         for v in floats.chunks_exact(expected) {
-            let v3: V3 = match meaning {
-                Meaning::Position => pose.apply(scaled(wide(v))),
-                Meaning::Vector => pose.turn(scaled(wide(v))),
+            match meaning {
+                Meaning::Position => moved.extend(pose.apply(scaled(wide(v))).map(narrow)),
+                Meaning::Vector => moved.extend(pose.turn(scaled(wide(v))).map(narrow)),
                 Meaning::Normal => {
                     let normal = wide(v);
                     let leaning = pose.turn(std::array::from_fn(|i| normal[i] / size[i]));
-                    unit(leaning).map_or([0.0; 3], |unit| scale(unit, dot(normal, normal).sqrt()))
+                    moved.extend(unit(leaning).map_or([0.0; 3], |unit| scale(unit, length(normal))).map(narrow));
                 }
-                _ => {
-                    let q = multiply(turn, [v[0], v[1], v[2], v[3]].map(f64::from));
-                    moved.extend(q.map(|x| math::same_nan(x as f32)));
-                    continue;
-                }
-            };
-            moved.extend(v3.map(|x| math::same_nan(x as f32)));
+                _ => moved.extend(multiply(turn, [v[0], v[1], v[2], v[3]].map(f64::from)).map(narrow)),
+            }
         }
-        Ok(Some(attribute.with_floats(moved)))
+        Ok(Some(attribute.with_values(Values::Float(moved))))
     })
 }
 
@@ -225,7 +209,7 @@ fn copies(shapes: &[&Geometry], points: &Geometry, chosen: &[usize]) -> Result<G
 }
 
 fn copy_poses(points: &Geometry) -> Result<Vec<Pose>, Error> {
-    let places = places(points)?;
+    let places = positions(points)?;
     if let Some(orients) = orients(points)? {
         return Ok(places.into_iter().zip(orients).map(|(at, q)| Pose::from_quaternion(at, q)).collect());
     }
@@ -252,7 +236,7 @@ fn copy_sizes(points: &Geometry) -> Result<Vec<V3>, Error> {
     let all = placing::<1>(points, "pscale")?.map(|all| all.into_iter().map(|[size]| [size; 3]).collect());
     for factors in [all, placing(points, "scale")?].into_iter().flatten() {
         for (point, (size, factor)) in sizes.iter_mut().zip::<Vec<V3>>(factors).enumerate() {
-            if let Some(&value) = factor.iter().find(|&&factor| !is_scale(factor)) {
+            if let Some(&value) = factor.iter().find(|&&factor| !math::is_positive(factor)) {
                 return Err(Error::InvalidScale { value, point: Some(point) });
             }
             *size = std::array::from_fn(|i| size[i] * factor[i]);

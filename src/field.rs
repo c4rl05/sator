@@ -228,7 +228,17 @@ impl Field {
             }
             Field::Unary(operation, a) => evaluate(a)?.map(|x| operation.apply(x)),
             Field::Binary(operation, a, b) => {
-                let (mut a, b) = Column::matched(operation.name(), evaluate(a)?, evaluate(b)?)?;
+                let mut a = evaluate(a)?;
+                // A constant is not repeated for every element, which most fields would do often.
+                if let Field::Constant(numbers) = &**b
+                    && (numbers.len() == 1 || numbers.len() == a.size)
+                {
+                    for element in a.values.chunks_exact_mut(numbers.len()) {
+                        element.iter_mut().zip(numbers).for_each(|(a, &b)| *a = operation.apply(*a, b));
+                    }
+                    return Ok(a);
+                }
+                let (mut a, b) = Column::matched(operation.name(), a, evaluate(b)?)?;
                 a.values.iter_mut().zip(b.values).for_each(|(a, b)| *a = operation.apply(*a, b));
                 a
             }
@@ -273,6 +283,17 @@ impl Field {
                 Column { size: 1, values: a.values.chunks(a.size).map(length).collect() }
             }
         })
+    }
+}
+
+impl Field {
+    /// The elements where it is not 0.
+    pub(crate) fn selection(&self, geometry: &Geometry, level: Level) -> Result<Vec<bool>, Error> {
+        let column = self.evaluate(geometry, level)?;
+        if column.size != 1 {
+            return Err(Error::SelectionSize { size: column.size });
+        }
+        Ok(column.values.iter().map(|&x| x != 0.0).collect())
     }
 }
 

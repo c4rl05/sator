@@ -37,6 +37,10 @@ pub fn growth() -> Growth {
     Growth { seed: 1, rules, most: 200, generations: 1000, retreat: 3, from: None, within: None, step: 0.5, inherit: vec![] }
 }
 
+fn mix(sum: u32, values: &[f32]) -> u32 {
+    values.iter().fold(sum, |sum, x| (sum ^ x.to_bits()).wrapping_mul(0x0100_0193).rotate_left(5))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn checksum() -> u32 {
     let p = Field::position;
@@ -53,9 +57,7 @@ pub extern "C" fn checksum() -> u32 {
     let g = set(g, "root", p().component(0).sqrt());
     let mut sum = 0x811C_9DC5u32;
     for name in ["P", "orient", "pscale", "root"] {
-        for value in g.attribute(Level::Point, name).unwrap().floats().unwrap() {
-            sum = (sum ^ value.to_bits()).wrapping_mul(0x0100_0193).rotate_left(5);
-        }
+        sum = mix(sum, g.attribute(Level::Point, name).unwrap().floats().unwrap());
     }
     // The same pipes, turned so that their numbers are not whole.
     let start = set(start(), "orient", Field::vector([0.1.into(), 0.2.into(), 0.3.into(), 0.9.into()]));
@@ -68,10 +70,11 @@ pub extern "C" fn checksum() -> u32 {
     let change = Transform { translate: [1.0, 2.0, 3.0], rotate: [10.0, 20.0, 30.0], scale: [1.1, 0.7, 1.3] };
     let copies = transform(&merge([&copy_to_points(&pipes, &points).unwrap(), &block]).unwrap(), &change).unwrap();
     let cables = blocks::cables(1, [1_000_000, -7, 3], &block).unwrap();
-    sum = cables.positions().iter().fold(sum, |sum, x| (sum ^ x.to_bits()).wrapping_mul(0x0100_0193).rotate_left(5));
-    let values = [&pipes, &block, &copies].into_iter().flat_map(|g| ["P", "orient"].map(|name| g.attribute(Level::Point, name).unwrap().floats().unwrap()));
-    for value in values.flatten() {
-        sum = (sum ^ value.to_bits()).wrapping_mul(0x0100_0193).rotate_left(5);
+    sum = mix(sum, cables.positions());
+    for g in [&pipes, &block, &copies] {
+        for name in ["P", "orient"] {
+            sum = mix(sum, g.attribute(Level::Point, name).unwrap().floats().unwrap());
+        }
     }
     sum
 }
