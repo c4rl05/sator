@@ -5,7 +5,11 @@ use sator::kit::{Along, Growth, Piece, Place, Rule, Socket, Solid, grow};
 use sator::{Attribute, Field, Geometry, Level, Values};
 
 #[allow(dead_code)]
-pub const EXPECTED: u32 = 1534645790;
+#[path = "blocks.rs"]
+pub mod blocks;
+
+#[allow(dead_code)]
+pub const EXPECTED: u32 = 2486469481;
 
 /// Pipes one unit long, that go on or turn.
 pub fn pipes() -> Vec<Piece> {
@@ -56,7 +60,10 @@ pub extern "C" fn checksum() -> u32 {
     // The same pipes, turned so that their numbers are not whole.
     let start = set(start(), "orient", Field::vector([0.1.into(), 0.2.into(), 0.3.into(), 0.9.into()]));
     let pipes = grow(&start, &pipes(), &growth()).unwrap();
-    for value in ["P", "orient"].iter().flat_map(|name| pipes.attribute(Level::Point, name).unwrap().floats().unwrap()) {
+    // A block far away, which uses fields for where pieces are, and ids.
+    let block = blocks::block(1, [1_000_000, -7, 3]).unwrap();
+    let values = [&pipes, &block].into_iter().flat_map(|g| ["P", "orient"].map(|name| g.attribute(Level::Point, name).unwrap().floats().unwrap()));
+    for value in values.flatten() {
         sum = (sum ^ value.to_bits()).wrapping_mul(0x0100_0193).rotate_left(5);
     }
     sum

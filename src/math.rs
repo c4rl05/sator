@@ -56,8 +56,8 @@ pub fn tan(x: f64) -> f64 {
     sin(x) / cos(x)
 }
 
-/// Mixes the bits of some whole numbers into one that looks random.
-pub(crate) fn hash(values: &[u32]) -> u32 {
+/// Mixes some whole numbers into one that looks random, such as a seed and the number of a block.
+pub fn hash(values: &[u32]) -> u32 {
     let mut h = 0x9E37_79B9u32;
     for &value in values {
         h ^= value;

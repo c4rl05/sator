@@ -125,11 +125,11 @@ Some structures are made of pieces that join: pipes, scaffolds, fences, tracks. 
 
 - A **piece** has solids, which are the boxes it fills, a clearance, which has to stay empty, and sockets. How it looks is up to the application.
 - A **socket** is where pieces join: one place, or a rail where they can join anywhere. Two joined sockets look at each other.
-- A **rule** says what can join the sockets of one name, how it can be turned, and how often.
+- A **rule** says what can join the sockets of one name, how it can be turned, and how often. How often is a field, so there can be dense and empty areas.
 
 In the geometry each piece is a point, with `name`, `P` and `orient`. So a structure can start from points made in any other way, and anything that works on points works on the result.
 
-Pieces never overlap. A field decides where they can be, so a box to stay inside or a path to keep clear need no options of their own. When a piece leads nowhere, it can be taken back to try another way.
+Pieces never overlap, and neither do their clearances. A field decides where they can be, so a box to stay inside or a path to keep clear need no options of their own. When a piece leads nowhere, it can be taken back to try another way.
 
 Growing in several steps gives each one its own rules: first the trunks, then branches from their sides, then what hangs from all of them.
 
@@ -148,11 +148,20 @@ For example: *the point attribute weight has size 1 and the field has size 3: to
 
 ## Partitioned worlds
 
-A world too large to build at once is divided into cells, and each cell is generated when needed. This is not part of the first version, but it sets one rule that applies from the start:
+A world too large to build at once is divided into cells, and each cell is generated when needed. One rule makes it possible:
 
 **A result depends on seed and position, never on what was generated before it.**
 
 A cell generated twice, or in a different order, is identical.
+
+There is no operation for this, because fields and seeds are enough:
+
+- **What crosses borders** is decided by fields of the position in the world, which give every cell the same answer. Each cell keeps what has its center inside.
+- **What does not cross** grows with a field that keeps it inside its cell, so it cannot meet what grows in another.
+- **The seed** of a cell is the hash of the seed of the world and the number of the cell.
+- **Positions** count from the middle of the cell. A field adds where the cell is, with 64 bits, so nothing loses precision far away.
+
+`examples/blocks.rs` builds a world of pipes this way. Its limit is that only the pipes cross borders, so nothing else is found on the planes between cells.
 
 ## Determinism
 

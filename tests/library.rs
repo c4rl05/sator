@@ -4,6 +4,7 @@ use sator::{Attribute, Error, Field, Geometry, Holds, Level, Values, math};
 
 #[path = "../examples/checksum.rs"]
 mod checksum;
+use checksum::blocks;
 
 /// Two triangles that share an edge: 4 points, 6 vertices, 2 primitives.
 fn two_triangles() -> Geometry {
@@ -424,6 +425,106 @@ fn mistakes_in_a_kit_are_reported() {
     assert!(grow(&touching, &kit, &Growth { generations: 0, ..growth.clone() }).is_ok());
     let turned = Attribute::new(3, Values::Float(vec![0.0; 3])).unwrap();
     assert_eq!(wrong(&|s, _, _| s.set_attribute(Level::Point, "orient", turned.clone()).unwrap()), "the point attribute orient has to hold floats with size 4, and this holds floats with size 3");
+}
+
+/// Some blocks of the same world, with positions from the middle of the first.
+fn neighbors(numbers: &[[i32; 3]]) -> Geometry {
+    let (mut positions, mut names, mut orients) = (vec![], vec![], vec![]);
+    for &number in numbers {
+        let block = blocks::block(1, number).unwrap();
+        let away: [f32; 3] = std::array::from_fn(|i| ((number[i] - numbers[0][i]) as f64 * blocks::SIDE) as f32);
+        positions.extend(block.positions().chunks(3).map(|p| [0, 1, 2].map(|i| p[i] + away[i])));
+        names.extend_from_slice(block.attribute(Level::Point, "name").unwrap().strings().unwrap());
+        orients.extend_from_slice(block.attribute(Level::Point, "orient").unwrap().floats().unwrap());
+    }
+    let mut g = Geometry::from_points(positions);
+    g.set_attribute(Level::Point, "name", Attribute::new(1, Values::String(names)).unwrap()).unwrap();
+    g.set_attribute(Level::Point, "orient", Attribute::new(4, Values::Float(orients)).unwrap()).unwrap();
+    g
+}
+
+#[test]
+fn blocks_fit_together_wherever_they_are() {
+    for first in [[0, 0, 0], [-1, -1, -1], [50_000_000, -40_000_000, 7]] {
+        let numbers: Vec<[i32; 3]> = (0..8).map(|i| [first[0] + (i & 1), first[1] + (i >> 1 & 1), first[2] + (i >> 2)]).collect();
+        let together = neighbors(&numbers);
+        let none = Growth { generations: 0, rules: vec![], ..checksum::growth() };
+        // Growing nothing still checks that no solid or clearance overlaps, also between blocks.
+        assert_eq!(grow(&together, &blocks::kit(), &none).unwrap().count(Level::Point), together.count(Level::Point));
+        for name in ["pipe", "branch", "lamp"] {
+            let names = together.attribute(Level::Point, "name").unwrap().strings().unwrap();
+            assert!(names.iter().filter(|other| *other == name).count() > 50, "{name} {first:?}");
+        }
+    }
+    // The check does find overlaps: here a block meets itself, moved a little.
+    let twice = neighbors(&[[0, 0, 0], [0, 0, 0]]);
+    let none = Growth { generations: 0, rules: vec![], ..checksum::growth() };
+    assert!(matches!(grow(&twice, &blocks::kit(), &none), Err(Error::PiecesOverlap { .. })));
+}
+
+#[test]
+fn a_block_is_always_the_same_and_unlike_others() {
+    let first = blocks::block(1, [3, -2, 5]).unwrap();
+    let other = blocks::block(1, [4, -2, 5]).unwrap();
+    assert_ne!(first, blocks::block(2, [3, -2, 5]).unwrap());
+    assert_ne!(first, other);
+    assert_eq!(first, blocks::block(1, [3, -2, 5]).unwrap());
+}
+
+#[test]
+fn pipes_go_on_through_many_blocks_and_do_not_end_more_at_borders() {
+    // The pipes along Z, by row, through a long line of blocks.
+    let (length, cells) = (60, blocks::CELLS as i32);
+    let mut rows = std::collections::BTreeMap::<[i32; 2], Vec<bool>>::new();
+    for z in 0..length {
+        let block = blocks::block(1, [2, 1, z]).unwrap();
+        let (names, orient) = (block.attribute(Level::Point, "name").unwrap(), block.attribute(Level::Point, "orient").unwrap());
+        for (i, p) in block.positions().chunks(3).enumerate() {
+            if names.strings().unwrap()[i] == "pipe" && orient.floats().unwrap()[i * 4 + 1] != 0.0 {
+                let cell = [0, 1, 2].map(|k| (p[k] as f64 / blocks::STEP + 3.5).round() as i32);
+                let row = rows.entry([cell[0], cell[1]]).or_insert_with(|| vec![false; (length * cells) as usize]);
+                row[(z * cells + cell[2]) as usize] = true;
+            }
+        }
+    }
+    let (mut runs, mut pipes, mut ends) = (0, 0, [0; 8]);
+    for row in rows.values() {
+        pipes += row.iter().filter(|&&pipe| pipe).count();
+        for (i, two) in row.windows(2).enumerate() {
+            if two[0] != two[1] {
+                ends[(i + 1) % 8] += 1;
+            }
+            runs += usize::from(two[0] && !two[1]);
+        }
+        runs += usize::from(row[row.len() - 1]);
+    }
+    println!("{runs} runs, {pipes} pipes, ends by place in the block {ends:?}");
+    // More than 5 blocks long, on average.
+    assert!(pipes > runs * 40);
+    assert!(ends[0] * 3 < ends.iter().sum::<i32>(), "{ends:?}");
+}
+
+#[test]
+fn the_path_through_the_world_stays_clear() {
+    let kit = blocks::kit();
+    for z in [0, 9, 4_000_000] {
+        let block = blocks::block(1, [0, 0, z]).unwrap();
+        let (names, orient) = (block.attribute(Level::Point, "name").unwrap(), block.attribute(Level::Point, "orient").unwrap());
+        for (i, p) in block.positions().chunks(3).enumerate() {
+            let piece = kit.iter().find(|piece| piece.name == names.strings().unwrap()[i]).unwrap();
+            let q: [f32; 4] = std::array::from_fn(|k| orient.floats().unwrap()[i * 4 + k]);
+            for solid in &piece.solid {
+                // Many points along it, turned like the piece.
+                for step in 0..=100 {
+                    let v = [solid.center[0] + solid.size[0] * (step as f32 / 100.0 - 0.5), solid.center[1], solid.center[2]];
+                    let t = [q[1] * v[2] - q[2] * v[1], q[2] * v[0] - q[0] * v[2], q[0] * v[1] - q[1] * v[0]].map(|x| x * 2.0);
+                    let x = p[0] + v[0] + q[3] * t[0] + q[1] * t[2] - q[2] * t[1];
+                    let y = p[1] + v[1] + q[3] * t[1] + q[2] * t[0] - q[0] * t[2];
+                    assert!((x * x + y * y).sqrt() > blocks::CLEAR as f32 - 0.02, "{} at {p:?}", piece.name);
+                }
+            }
+        }
+    }
 }
 
 /// The same number as the WebAssembly build. See `scripts/determinism.mjs`.
