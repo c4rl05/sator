@@ -124,8 +124,8 @@ pub fn block(seed: u32, block: [i32; 3]) -> Result<Geometry, Error> {
     };
     let branches = vec![rule("side", Along::Random(1), density.clone(), "branch"), rule("end", Along::Middle, 0.5.into(), "branch")];
     let lamps = vec![rule("side", Along::Every(0.8), density, "lamp")];
-    let all = grow(&pipes, &kit(), &growth(0, 3, branches))?;
-    grow(&all, &kit(), &growth(1, 1, lamps))
+    let (all, _) = grow(&pipes, &kit(), &growth(0, 3, branches))?;
+    Ok(grow(&all, &kit(), &growth(1, 1, lamps))?.0)
 }
 
 /// The cables of one block, between its pieces.
@@ -143,7 +143,7 @@ pub fn cables(seed: u32, number: [i32; 3], pieces: &Geometry) -> Result<Geometry
         within: Some(within(number)),
         segments: 12,
     };
-    hang(pieces, &kit(), &hanging)
+    Ok(hang(pieces, &kit(), &hanging)?.0)
 }
 
 fn main() -> Result<(), Error> {

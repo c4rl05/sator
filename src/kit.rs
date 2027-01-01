@@ -2,13 +2,59 @@
 //!
 //! Each piece is a point: `name` says which one it is, `P` and `orient` where it stands. Pieces
 //! join at their sockets, and never overlap.
+//!
+//! ```
+//! use sator::kit::{Along, Choice, Growth, Piece, Rule, Socket, Solid, grow};
+//! use sator::{Attribute, Error, Geometry, Level, Values};
+//!
+//! fn main() -> Result<(), Error> {
+//!     // A pipe along X. Its sockets are on its ends, and look away from it.
+//!     let socket = |name: &str, x: f32, out: f32| Socket {
+//!         name: name.into(),
+//!         at: [x, 0.0, 0.0],
+//!         out: [out, 0.0, 0.0],
+//!         up: [0.0, 1.0, 0.0],
+//!         length: 0.0,
+//!     };
+//!     let pipe = Piece {
+//!         name: "pipe".into(),
+//!         solid: vec![Solid { center: [1.0, 0.0, 0.0], size: [2.0, 0.5, 0.5] }],
+//!         sockets: vec![socket("start", 0.0, -1.0), socket("end", 2.0, 1.0)],
+//!         ..Default::default()
+//!     };
+//!     // The end of a pipe joins the start of another.
+//!     let choice = Choice { piece: "pipe".into(), socket: "start".into(), turns: vec![0.0], weight: 1.0 };
+//!     let rule = Rule { from: "end".into(), along: Along::Middle, chance: 1.0.into(), choices: vec![choice] };
+//!     let growth = Growth {
+//!         seed: 1,
+//!         rules: vec![rule],
+//!         most: 100,
+//!         generations: 9,
+//!         retreat: 0,
+//!         from: None,
+//!         within: None,
+//!         inherit: vec![],
+//!     };
+//!
+//!     // It grows from a point that says which piece stands there.
+//!     let mut first = Geometry::from_points(vec![[0.0; 3]]);
+//!     first.set_attribute(Level::Point, "name", Attribute::new(1, Values::String(vec!["pipe".into()]))?)?;
+//!     let (pipes, report) = grow(&first, &[pipe], &growth)?;
+//!     assert_eq!(pipes.count(Level::Point), 10);
+//!     // Why there are no more, and what did not fit.
+//!     println!("{report}");
+//!     Ok(())
+//! }
+//! ```
 
 use crate::space::{Pose, V3, add, cross, dot, length, names, orients, positions, scale, sub, unit};
 use crate::{Attribute, Error, Field, Geometry, Level, Values, math};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod hang;
+mod report;
 pub use hang::{Hanging, hang};
+pub use report::{GrowthReport, HangingReport, Misses, RuleReport, Stopped};
 
 /// Boxes closer than this only touch, which is allowed.
 const TOUCH: f64 = 1e-4;
@@ -281,8 +327,9 @@ impl Structure<'_> {
         self.filled.add(number, self.blocks(number));
     }
 
-    /// Every socket of some pieces that can take another, in random order, so that no side is favored.
-    fn spots(&self, seed: u32, joints: &[Joints], ends: &[usize]) -> Result<Vec<Spot>, Error> {
+    /// Every socket of some pieces that can take another, in random order, so that no side is
+    /// favored. Also how many there were for each of the joints before the chance left some out.
+    fn spots(&self, seed: u32, joints: &[Joints], ends: &[usize]) -> Result<(Vec<Spot>, Vec<usize>), Error> {
         let mut all: Vec<Vec<Spot>> = joints.iter().map(|_| Vec::new()).collect();
         for &end in ends {
             for (number, socket) in self.kit[self.standing[end].piece].sockets.iter().enumerate() {
@@ -293,6 +340,7 @@ impl Structure<'_> {
                 }
             }
         }
+        let counts = all.iter().map(Vec::len).collect();
         let mut spots = Vec::new();
         for (joints, all) in joints.iter().zip(all) {
             let chances = self.chances(joints, &all)?;
@@ -300,7 +348,7 @@ impl Structure<'_> {
             spots.extend(used.map(|(spot, _)| spot));
         }
         spots.sort_by_key(|spot| (math::hash(&[spot.seed, 2]), spot.end, spot.socket));
-        Ok(spots)
+        Ok((spots, counts))
     }
 
     fn chances(&self, joints: &Joints, spots: &[Spot]) -> Result<Vec<f64>, Error> {
@@ -327,14 +375,26 @@ impl Structure<'_> {
     }
 
     /// Joins in the first way that fits, after those that were tried. Returns its number.
-    fn join(&mut self, spot: Spot, tried: usize, growth: &Growth, ways: &[Vec<Way>]) -> Result<Option<usize>, Error> {
+    fn join(
+        &mut self,
+        spot: Spot,
+        tried: usize,
+        growth: &Growth,
+        ways: &[Vec<Way>],
+        misses: &mut Misses,
+    ) -> Result<Option<usize>, Error> {
         let (at, up, out) = self.place(spot);
         for (i, way) in shuffled(&ways[spot.rule], spot.seed).enumerate().skip(tried) {
             let pose = joined(at, up, out, way);
             let added = blocks(&self.kit[way.piece], &pose);
-            if added.iter().any(|block| self.filled.overlaps(block))
-                || !is_within(growth, &added, out, spot.seed as i32)?
-            {
+            if added.iter().any(|block| self.filled.overlaps(block)) {
+                let own = self.blocks(spot.end);
+                let is_own = added.iter().any(|a| own.iter().any(|b| a.overlaps(b, a.touch.min(b.touch))));
+                *(if is_own { &mut misses.own } else { &mut misses.others }) += 1;
+                continue;
+            }
+            if !is_within(growth, &added, out, spot.seed as i32)? {
+                misses.outside += 1;
                 continue;
             }
             let (number, piece) = (self.standing.len(), way.piece);
@@ -359,7 +419,13 @@ impl Structure<'_> {
 
     /// Takes back a piece that leads nowhere, and those before it if needed, until another way is
     /// found. Leaves them if there is none.
-    fn retreat(&mut self, mut end: usize, growth: &Growth, ways: &[Vec<Way>]) -> Result<Option<usize>, Error> {
+    fn retreat(
+        &mut self,
+        mut end: usize,
+        growth: &Growth,
+        ways: &[Vec<Way>],
+        rules: &mut [RuleReport],
+    ) -> Result<Option<usize>, Error> {
         let mut gone = Vec::new();
         for _ in 0..growth.retreat {
             let Some((spot, tried)) = self.standing[end].joined.filter(|_| self.standing[end].carries == 0) else { break };
@@ -367,7 +433,7 @@ impl Structure<'_> {
             self.standing[spot.end].carries -= 1;
             self.filled.remove(end, &self.blocks(end));
             gone.push((end, spot));
-            if let Some(other) = self.join(spot, tried, growth, ways)? {
+            if let Some(other) = self.join(spot, tried, growth, ways, &mut rules[spot.rule].misses)? {
                 return Ok(Some(other));
             }
             end = spot.end;
@@ -389,7 +455,10 @@ impl Structure<'_> {
 ///
 /// With an `id` for each piece, the structure does not depend on the order of the pieces, and the
 /// new ones get an `id` too.
-pub fn grow(geometry: &Geometry, kit: &[Piece], growth: &Growth) -> Result<Geometry, Error> {
+///
+/// The report says why places stayed empty. It is the first thing to look at when there are fewer
+/// pieces than expected, because that is not an error.
+pub fn grow(geometry: &Geometry, kit: &[Piece], growth: &Growth) -> Result<(Geometry, GrowthReport), Error> {
     check_kit(kit)?;
     for name in &growth.inherit {
         if ["P", "orient", "name", "id"].contains(&name.as_str()) {
@@ -422,34 +491,63 @@ pub fn grow(geometry: &Geometry, kit: &[Piece], growth: &Growth) -> Result<Geome
         let from = from.selection(geometry, Level::Point)?;
         ends.retain(|&i| from[i]);
     }
+    let report = |rule: &Rule| RuleReport { from: rule.from.clone(), ..Default::default() };
+    let mut rules: Vec<RuleReport> = growth.rules.iter().map(report).collect();
+    let mut is_full = false;
     let mut added = 0;
     for _ in 0..growth.generations {
-        let spots = structure.spots(growth.seed, &joints, &ends)?;
+        let (spots, counts) = structure.spots(growth.seed, &joints, &ends)?;
+        for (rule, count) in rules.iter_mut().zip(counts) {
+            rule.places += count;
+            rule.skipped += count;
+        }
+        spots.iter().for_each(|spot| rules[spot.rule].skipped -= 1);
         let mut next = Vec::new();
         for &spot in &spots {
             if added == growth.most {
+                is_full = true;
                 break;
             }
-            if let Some(number) = structure.join(spot, 0, growth, &ways)? {
+            let rule = &mut rules[spot.rule];
+            if let Some(number) = structure.join(spot, 0, growth, &ways, &mut rule.misses)? {
                 next.push(number);
                 added += 1;
+            } else {
+                rule.empty += 1;
             }
         }
         if growth.retreat > 0 && added < growth.most {
             let had_spots: BTreeSet<usize> = spots.iter().map(|spot| spot.end).collect();
             for &end in &ends {
                 if structure.standing[end].carries == 0 && had_spots.contains(&end) {
-                    next.extend(structure.retreat(end, growth, &ways)?);
+                    next.extend(structure.retreat(end, growth, &ways, &mut rules)?);
                 }
             }
             added = structure.standing[first..].iter().filter(|standing| !standing.is_gone).count();
         }
         ends = next;
-        if ends.is_empty() {
+        if is_full || ends.is_empty() {
             break;
         }
     }
-    with_pieces(geometry, &structure, first, &growth.inherit)
+    for standing in &structure.standing {
+        if let Some((spot, _)) = standing.joined {
+            let rule = &mut rules[spot.rule];
+            *(if standing.is_gone { &mut rule.taken_back } else { &mut rule.joined }) += 1;
+        }
+    }
+    let can_take = |end: usize| {
+        let sockets = &kit[structure.standing[end].piece].sockets;
+        sockets.iter().any(|socket| joints.iter().any(|joints| joints.from == socket.name))
+    };
+    let stopped = if is_full {
+        Stopped::Most
+    } else if ends.into_iter().any(can_take) {
+        Stopped::Generations
+    } else {
+        Stopped::Finished
+    };
+    Ok((with_pieces(geometry, &structure, first, &growth.inherit)?, GrowthReport { rules, stopped }))
 }
 
 /// The geometry with the pieces that grew on it, which are those after the first ones.

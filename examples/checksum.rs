@@ -61,7 +61,7 @@ pub extern "C" fn checksum() -> u32 {
     }
     // The same pipes, turned so that their numbers are not whole.
     let start = set(start(), "orient", Field::vector([0.1.into(), 0.2.into(), 0.3.into(), 0.9.into()]));
-    let pipes = grow(&start, &pipes(), &growth()).unwrap();
+    let pipes = grow(&start, &pipes(), &growth()).unwrap().0;
     // A block far away, which uses fields for where pieces are, and ids.
     let block = blocks::block(1, [1_000_000, -7, 3]).unwrap();
     // The pipes on points that look along N, all moved, with normals that lean.

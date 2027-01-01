@@ -1,6 +1,6 @@
 //! Lines that hang between the pieces of a structure, such as cables and ropes.
 
-use super::{Along, Block, Joints, MOST_CHECKS, Piece, Structure, TOUCH, Within, check_kit, check_step_size, frames, holds_at, start};
+use super::{Along, Block, HangingReport, Joints, MOST_CHECKS, Piece, Structure, TOUCH, Within, check_kit, check_step_size, frames, holds_at, start};
 use crate::space::{V3, add, dot, length, scale, sub};
 use crate::{Error, Field, Geometry, Level, math};
 
@@ -50,7 +50,9 @@ struct End {
 /// neither is one through the clearance of any other piece. Lines can cross each other.
 ///
 /// The pairs are random. They follow `id`, like what grows.
-pub fn hang(geometry: &Geometry, kit: &[Piece], hanging: &Hanging) -> Result<Geometry, Error> {
+///
+/// The report says why there are not more lines, because that is not an error.
+pub fn hang(geometry: &Geometry, kit: &[Piece], hanging: &Hanging) -> Result<(Geometry, HangingReport), Error> {
     check_kit(kit)?;
     check(hanging)?;
     let apart = match &hanging.apart {
@@ -62,7 +64,10 @@ pub fn hang(geometry: &Geometry, kit: &[Piece], hanging: &Hanging) -> Result<Geo
     joints.check(kit)?;
     let structure = start(geometry, kit, frames)?;
     let all: Vec<usize> = (0..structure.standing.len()).collect();
-    let ends: Vec<End> = structure.spots(hanging.seed, &[joints], &all)?.into_iter().map(|spot| {
+    let (spots, counts) = structure.spots(hanging.seed, &[joints], &all)?;
+    let places = counts.iter().sum();
+    let mut report = HangingReport { places, skipped: places - spots.len(), ..Default::default() };
+    let ends: Vec<End> = spots.into_iter().map(|spot| {
         let (at, _, out) = structure.place(spot);
         End { piece: spot.end, seed: spot.seed, at, leaves: add(at, scale(out, hanging.radius)) }
     }).collect();
@@ -72,7 +77,11 @@ pub fn hang(geometry: &Geometry, kit: &[Piece], hanging: &Hanging) -> Result<Geo
         for (j, b) in ends.iter().enumerate().skip(i + 1) {
             let distance = length(sub(b.at, a.at));
             let is_same = a.piece == b.piece || apart.is_some_and(|apart| apart.is_same(a.piece, b.piece));
-            if !is_same && distance >= hanging.distance[0] && distance <= hanging.distance[1] {
+            if is_same {
+                report.apart += 1;
+            } else if distance < hanging.distance[0] || distance > hanging.distance[1] {
+                report.distance += 1;
+            } else {
                 // The same for both directions, so it does not matter which one comes first.
                 let seed = math::hash(&[a.seed.min(b.seed), a.seed.max(b.seed), 5]);
                 pairs.push((seed, if a.seed <= b.seed { (i, j) } else { (j, i) }));
@@ -86,12 +95,26 @@ pub fn hang(geometry: &Geometry, kit: &[Piece], hanging: &Hanging) -> Result<Geo
     for (seed, (i, j)) in pairs {
         let (a, b) = (&ends[i], &ends[j]);
         if is_used[i] || is_used[j] || counts[a.piece] >= hanging.most || counts[b.piece] >= hanging.most {
+            report.taken += 1;
             continue;
         }
         let [least, most] = hanging.slack;
         let slack = least + (most - least) * math::unit(math::hash(&[seed, 6]));
         let line = curve(a.leaves, b.leaves, slack, hanging.segments);
-        if goes_through(&line, hanging.radius, [a.piece, b.piece], &structure) || !is_within(hanging, &line, seed as i32)? {
+        let own = [a.piece, b.piece];
+        let misses = &mut report.misses;
+        // Most lines that are not made go through their own pieces, so those come first.
+        let missed = if goes_through_own(&line, hanging.radius, own, &structure) {
+            Some(&mut misses.own)
+        } else if goes_through_others(&line, hanging.radius, own, &structure) {
+            Some(&mut misses.others)
+        } else if !is_within(hanging, &line, seed as i32)? {
+            Some(&mut misses.outside)
+        } else {
+            None
+        };
+        if let Some(count) = missed {
+            *count += 1;
             continue;
         }
         (is_used[i], is_used[j]) = (true, true);
@@ -106,7 +129,8 @@ pub fn hang(geometry: &Geometry, kit: &[Piece], hanging: &Hanging) -> Result<Geo
         result.add_primitive(&(first..next).collect::<Vec<_>>(), false)?;
         first = next;
     }
-    Ok(result)
+    report.lines = lines.len();
+    Ok((result, report))
 }
 
 fn check(hanging: &Hanging) -> Result<(), Error> {
@@ -158,14 +182,29 @@ fn curve(a: V3, b: V3, slack: f64, segments: u32) -> Vec<V3> {
     (0..=segments).map(|i| point(low, i)).collect()
 }
 
-fn goes_through(line: &[V3], radius: f64, own: [usize; 2], structure: &Structure) -> bool {
+fn goes_through_own(line: &[V3], radius: f64, own: [usize; 2], structure: &Structure) -> bool {
+    let hits = hits(line, radius);
+    own.into_iter().any(|number| {
+        let standing = &structure.standing[number];
+        // A place can be inside the clearance of its own piece.
+        structure.kit[standing.piece].solid.iter().any(|solid| hits(&Block::new(solid, &standing.pose)))
+    })
+}
+
+fn goes_through_others(line: &[V3], radius: f64, own: [usize; 2], structure: &Structure) -> bool {
+    let hits = hits(line, radius);
+    structure.filled.iter().any(|(number, block)| !own.contains(number) && hits(block))
+}
+
+/// Whether a line goes through a block.
+fn hits(line: &[V3], radius: f64) -> impl Fn(&Block) -> bool {
     // The box around some points, as its lowest and highest corner.
     let around = |points: &[V3]| {
         points.iter().fold((points[0], points[0]), |(low, high), p| {
             (std::array::from_fn(|i| low[i].min(p[i])), std::array::from_fn(|i| high[i].max(p[i])))
         })
     };
-    let near = |(low, high): &(V3, V3), block: &Block| {
+    let near = move |(low, high): &(V3, V3), block: &Block| {
         (0..3).all(|i| {
             let reach = block.around[i] + radius;
             high[i] > block.center[i] - reach && low[i] < block.center[i] + reach
@@ -175,17 +214,10 @@ fn goes_through(line: &[V3], radius: f64, own: [usize; 2], structure: &Structure
     let each: Vec<(V3, V3)> = line.windows(2).map(around).collect();
     // Lines can touch a piece, as they do where they are attached.
     let least = radius - TOUCH.min(radius * 0.5);
-    let hits = |block: &Block| {
+    move |block: &Block| {
         let hit = |(two, around): (&[V3], &(V3, V3))| near(around, block) && distance(block, two[0], two[1]) < least;
         near(&all, block) && line.windows(2).zip(&each).any(hit)
-    };
-    let through_own = own.iter().any(|&number| {
-        let standing = &structure.standing[number];
-        // A place can be inside the clearance of its own piece.
-        structure.kit[standing.piece].solid.iter().any(|solid| hits(&Block::new(solid, &standing.pose)))
-    });
-    // Most lines that are not made go through their own pieces, so those come first.
-    through_own || structure.filled.iter().any(|(number, block)| !own.contains(number) && hits(block))
+    }
 }
 
 /// From a box to a straight line between two points, or 0 if they meet.

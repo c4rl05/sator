@@ -1,10 +1,19 @@
-use sator::kit::{Along, Choice, Growth, Hanging, Piece, Rule, Socket, Solid, Within, grow, hang};
+use sator::kit::{self, Along, Choice, Growth, Hanging, Misses, Piece, Rule, Socket, Solid, Stopped, Within};
 use sator::operations::{Transform, copy_named_to_points, copy_to_points, delete, grid, merge, set_attribute, transform};
 use sator::{Attribute, Error, Field, Geometry, Holds, Level, Meaning, Values, math};
 
 #[path = "../examples/checksum.rs"]
 mod checksum;
 use checksum::blocks;
+
+/// Without the report.
+fn grow(geometry: &Geometry, kit: &[Piece], growth: &Growth) -> Result<Geometry, Error> {
+    kit::grow(geometry, kit, growth).map(|(geometry, _)| geometry)
+}
+
+fn hang(geometry: &Geometry, kit: &[Piece], hanging: &Hanging) -> Result<Geometry, Error> {
+    kit::hang(geometry, kit, hanging).map(|(lines, _)| lines)
+}
 
 /// Two triangles that share an edge: 4 points, 6 vertices, 2 primitives.
 fn two_triangles() -> Geometry {
@@ -975,4 +984,72 @@ fn growing_in_steps_loses_nothing_far_away() {
         let steps = (0..10).fold(start, |g, _| grow(&g, &kit, &growth(1)).unwrap());
         assert_eq!(steps.count(Level::Point), 221, "{x}");
     }
+}
+
+#[test]
+fn growth_says_why_places_stay_empty() {
+    let pipes = checksum::pipes();
+    let report = |kit: &[Piece], change: &dyn Fn(&mut Growth)| {
+        let mut growth = Growth { retreat: 0, ..checksum::growth() };
+        change(&mut growth);
+        let (g, report) = kit::grow(&checksum::start(), kit, &growth).unwrap();
+        let rule = report.rules[0].clone();
+        assert_eq!(rule.joined, g.count(Level::Point) - 1);
+        if report.stopped != Stopped::Most {
+            assert_eq!(rule.places, rule.joined + rule.skipped + rule.empty);
+        }
+        (rule, report.stopped, report.to_string())
+    };
+    // The sockets of the first piece look into it.
+    let mut inwards = pipes.clone();
+    inwards[0].sockets.iter_mut().for_each(|socket| socket.out = socket.out.map(|x| -x));
+    let (rule, stopped, text) = report(&inwards, &|_| {});
+    assert_eq!((rule.places, rule.empty, rule.misses), (2, 2, Misses { own: 10, others: 0, outside: 0 }));
+    assert_eq!(stopped, Stopped::Finished);
+    assert_eq!(text, "end: 2 places, 0 with a piece, 0 left out by the chance, 2 where nothing fits. Of the tries that did not fit, \
+        10 overlap the piece they join, 0 overlap others, and 0 are not within. A socket probably looks the wrong way, or is inside a \
+        solid or clearance\nIt stopped because every place was tried");
+    let outside = Within { field: Field::position().component(0).greater(100.0), step: 0.5 };
+    let (rule, ..) = report(&pipes, &|g| g.within = Some(outside.clone()));
+    assert_eq!((rule.empty, rule.misses), (2, Misses { own: 0, others: 0, outside: 10 }));
+    let (rule, stopped, _) = report(&pipes, &|g| g.rules[0].chance = 0.0.into());
+    assert_eq!((rule.places, rule.skipped, stopped), (2, 2, Stopped::Finished));
+    let (rule, stopped, text) = report(&pipes, &|g| g.generations = 1);
+    assert_eq!((rule.places, rule.joined, stopped), (2, 2, Stopped::Generations));
+    assert!(text.ends_with("It stopped after the last generation, with places left"));
+    let (rule, stopped, _) = report(&pipes, &|g| g.most = 1);
+    assert_eq!((rule.places, rule.joined, stopped), (2, 1, Stopped::Most));
+    // Exactly as many as there are places for is not too few.
+    assert_eq!(report(&pipes, &|g| (g.most, g.generations) = (2, 1)).1, Stopped::Generations);
+    // A long one meets itself. Pieces that are taken back are counted apart.
+    let (_, report) = kit::grow(&checksum::start(), &pipes, &Growth { most: 5000, ..checksum::growth() }).unwrap();
+    assert!(report.rules[0].misses.others > 0 && report.rules[0].misses.own == 0 && report.rules[0].taken_back > 0, "{report}");
+    // A rule for sockets that no piece there has.
+    let (_, report) = kit::grow(&checksum::start(), &pipes, &Growth { rules: vec![Rule { from: "in".into(), ..checksum::growth().rules[0].clone() }], ..checksum::growth() }).unwrap();
+    assert!(report.to_string().starts_with("in: no places, because no piece that could grow has a socket with this name"));
+}
+
+#[test]
+fn hanging_says_why_there_are_no_more_lines() {
+    let report = |between: &[([f32; 3], &str)], change: &dyn Fn(&mut Hanging)| {
+        let (g, kit) = posts(&[&[([0.0; 3], "post"), ([4.0, 0.0, 0.0], "post")], between].concat());
+        let mut hanging = hanging();
+        change(&mut hanging);
+        let (lines, report) = kit::hang(&g, &kit, &hanging).unwrap();
+        assert_eq!(lines.count(Level::Primitive), report.lines);
+        let (places, misses) = (report.places - report.skipped, report.misses);
+        let pairs = report.lines + report.apart + report.distance + report.taken + misses.own + misses.others + misses.outside;
+        assert_eq!(pairs, places * places.saturating_sub(1) / 2);
+        report
+    };
+    // Two hooks on each post: one pair looks at each other, and the others are behind a post.
+    let open = report(&[], &|_| {});
+    assert_eq!((open.places, open.apart, open.lines), (4, 2, 1));
+    assert_eq!(report(&[([2.0, 0.0, 0.0], "wall")], &|_| {}).lines, 0);
+    assert!(report(&[([2.0, 0.0, 0.0], "wall")], &|_| {}).misses.others > 0);
+    assert_eq!(report(&[], &|h| h.distance = [0.0, 1.0]).distance, 4);
+    assert_eq!(report(&[], &|h| h.chance = 0.0.into()).skipped, 4);
+    let nowhere = report(&[], &|h| h.within = Some(Within { field: 0.0.into(), step: 0.2 }));
+    assert!(nowhere.misses.outside > 0 && nowhere.lines == 0);
+    assert!(nowhere.to_string().starts_with("0 lines between 4 places, with 0 left out by the chance. Of the other pairs of places, 2 are on"));
 }

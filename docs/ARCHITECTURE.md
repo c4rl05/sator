@@ -135,6 +135,8 @@ Growing in several steps gives each one its own rules: first the trunks, then br
 
 `hang` adds lines between pieces, such as cables and ropes, and returns them as open polygons. They hang from sockets, longer than straight by some slack, and one that would go through a piece is not made.
 
+Fewer pieces or lines than expected is not an error, so both also return a report: how many places there were, and how many stayed empty by chance, because something was in the way, or because they were outside the field. It can be printed as text, and says when a socket seems to look the wrong way.
+
 ## Errors
 
 Errors are part of the API. For an agent, they are often the only way to find out what went wrong, so each one:
@@ -143,6 +145,8 @@ Errors are part of the API. For an agent, they are often the only way to find ou
 - says **how to fix it**, when there is a clear way
 - never suggests something that would not work
 - has its own type and values, so that code can react without reading the text
+
+When something works but can do less than expected, such as growing, its result says why.
 
 A mistake is never corrected or ignored silently. An operation that cannot do what was asked returns an error, and does not do something similar instead.
 
