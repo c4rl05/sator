@@ -3,6 +3,7 @@
 //! Each piece is a point: `name` says which one it is, `P` and `orient` where it stands. Pieces
 //! join at their sockets, and never overlap.
 
+use crate::space::{Pose, V3, add, cross, dot, names, orients, places, scale, sub, unit};
 use crate::{Attribute, Error, Field, Geometry, Level, Meaning, Values, math};
 use std::collections::BTreeSet;
 
@@ -109,72 +110,6 @@ pub struct Growth {
     /// A smaller one is slower. Something to avoid that is thinner than this can be missed, and a
     /// corner or a round shape can be cut by a part of it.
     pub step: f64,
-}
-
-type V3 = [f64; 3];
-
-fn add(a: V3, b: V3) -> V3 {
-    std::array::from_fn(|i| a[i] + b[i])
-}
-
-fn sub(a: V3, b: V3) -> V3 {
-    std::array::from_fn(|i| a[i] - b[i])
-}
-
-fn scale(a: V3, by: f64) -> V3 {
-    a.map(|x| x * by)
-}
-
-fn dot(a: V3, b: V3) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: V3, b: V3) -> V3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-
-/// Where something is and how it is turned, as the directions of its axes.
-#[derive(Clone, Copy)]
-struct Pose {
-    at: V3,
-    axes: [V3; 3],
-}
-
-impl Pose {
-    fn from_quaternion(at: V3, q: [f64; 4]) -> Self {
-        let length = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-        let [x, y, z, w] = if length > 0.0 { q.map(|v| v / length) } else { [0.0, 0.0, 0.0, 1.0] };
-        let axes = [
-            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + z * w), 2.0 * (x * z - y * w)],
-            [2.0 * (x * y - z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + x * w)],
-            [2.0 * (x * z + y * w), 2.0 * (y * z - x * w), 1.0 - 2.0 * (x * x + y * y)],
-        ];
-        Self { at, axes }
-    }
-
-    fn quaternion(&self) -> [f64; 4] {
-        let [x, y, z] = self.axes;
-        let trace = x[0] + y[1] + z[2];
-        let q = if trace > 0.0 {
-            [y[2] - z[1], z[0] - x[2], x[1] - y[0], 1.0 + trace]
-        } else if x[0] >= y[1] && x[0] >= z[2] {
-            [1.0 + x[0] - y[1] - z[2], x[1] + y[0], z[0] + x[2], y[2] - z[1]]
-        } else if y[1] >= z[2] {
-            [x[1] + y[0], 1.0 + y[1] - x[0] - z[2], y[2] + z[1], z[0] - x[2]]
-        } else {
-            [z[0] + x[2], y[2] + z[1], 1.0 + z[2] - x[0] - y[1], x[1] - y[0]]
-        };
-        let length = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-        q.map(|v| v / length)
-    }
-
-    fn turn(&self, v: V3) -> V3 {
-        add(add(scale(self.axes[0], v[0]), scale(self.axes[1], v[1])), scale(self.axes[2], v[2]))
-    }
-
-    fn apply(&self, v: V3) -> V3 {
-        add(self.at, self.turn(v))
-    }
 }
 
 /// A socket with its directions checked: along, up and out.
@@ -389,10 +324,13 @@ pub fn grow(geometry: &Geometry, kit: &[Piece], growth: &Growth) -> Result<Geome
         }
     }
     let rules = growth.rules.iter().map(|rule| choices(rule, kit, &frames)).collect::<Result<Vec<_>, _>>()?;
-    let pieces = piece_names(geometry)?.iter().map(|name| number_of(kit, name)).collect::<Result<Vec<_>, _>>()?;
+    let pieces = names(geometry)?.iter().map(|name| number_of(kit, name)).collect::<Result<Vec<_>, _>>()?;
+    // Points without orient, or where it is 0, are not turned.
+    let orients = orients(geometry)?.unwrap_or_else(|| vec![[0.0; 4]; geometry.count(Level::Point)]);
+    let poses = places(geometry)?.into_iter().zip(orients).map(|(at, q)| Pose::from_quaternion(at, q));
     let ids = geometry.ids(Level::Point);
     let id = |number: usize| ids.map_or(number as u32, |ids| ids[number] as u32);
-    let standing = pieces.into_iter().zip(poses(geometry)?).enumerate().map(|(number, (piece, pose))| {
+    let standing = pieces.into_iter().zip(poses).enumerate().map(|(number, (piece, pose))| {
         Standing { piece, pose, id: id(number), joined: None, carries: 0, is_gone: false }
     });
     let standing = standing.collect();
@@ -648,10 +586,6 @@ fn number_of(kit: &[Piece], name: &str) -> Result<usize, Error> {
 
 fn frames(piece: &Piece) -> Result<Vec<Frame>, Error> {
     let frame = |socket: &Socket| {
-        let unit = |v: V3| {
-            let length = dot(v, v).sqrt();
-            (length > 1e-6).then(|| scale(v, 1.0 / length))
-        };
         let (out, up) = (socket.out.map(f64::from), socket.up.map(f64::from));
         let parallel = || Error::SocketDirections { piece: piece.name.clone(), socket: socket.name.clone() };
         let out = unit(out).ok_or_else(parallel)?;
@@ -659,31 +593,4 @@ fn frames(piece: &Piece) -> Result<Vec<Frame>, Error> {
         Ok(Frame { at: socket.at.map(f64::from), axes: [along, cross(out, along), out] })
     };
     piece.sockets.iter().map(frame).collect()
-}
-
-fn piece_names(geometry: &Geometry) -> Result<Vec<String>, Error> {
-    let count = geometry.count(Level::Point);
-    if count == 0 {
-        return Ok(Vec::new());
-    }
-    let name = geometry.attribute(Level::Point, "name").filter(|name| name.size() == 1 && !name.is_array());
-    Ok(name.and_then(Attribute::strings).ok_or(Error::UnnamedPieces)?.to_vec())
-}
-
-/// Points without `orient`, or where it is 0, are not turned.
-fn poses(geometry: &Geometry) -> Result<Vec<Pose>, Error> {
-    let finite = |name, numbers: &[f32], size| match numbers.iter().position(|x| !x.is_finite()) {
-        Some(i) => Err(Error::NotFinite { name, number: i / size }),
-        None => Ok(()),
-    };
-    finite("P", geometry.positions(), 3)?;
-    let places = geometry.positions().chunks_exact(3).map(|p| [p[0], p[1], p[2]].map(f64::from));
-    let Some(orient) = geometry.attribute(Level::Point, "orient") else {
-        return Ok(places.map(|at| Pose::from_quaternion(at, [0.0, 0.0, 0.0, 1.0])).collect());
-    };
-    let quaternions = orient.floats().filter(|_| orient.size() == 4 && !orient.is_array());
-    let quaternions = quaternions.ok_or(Error::InvalidOrient { size: orient.size(), holds: orient.holds() })?;
-    finite("orient", quaternions, 4)?;
-    let quaternions = quaternions.chunks_exact(4).map(|q| [q[0], q[1], q[2], q[3]].map(f64::from));
-    Ok(places.zip(quaternions).map(|(at, q)| Pose::from_quaternion(at, q)).collect())
 }

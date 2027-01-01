@@ -1,4 +1,4 @@
-use crate::Level;
+use crate::{Level, Meaning};
 use std::fmt;
 
 /// What went wrong, and how to fix it when there is a clear way.
@@ -59,10 +59,24 @@ pub enum Error {
     MissingSocket { name: String, piece: Option<String>, available: Vec<String> },
     /// A socket with directions that do not make a frame.
     SocketDirections { piece: String, socket: String },
-    /// Points that do not say which piece they are.
-    UnnamedPieces,
-    /// The point attribute `orient` with anything but 4 floats.
-    InvalidOrient { size: usize, holds: Holds },
+    /// Points that do not say which piece or shape they are.
+    UnnamedPoints,
+    /// A point attribute that says how something is placed, such as `orient`, with another type.
+    InvalidPlacing { name: &'static str, expected: usize, size: usize, holds: Holds },
+    /// A scale that is not a number above 0, in a transform or at a point.
+    InvalidScale { value: f64, point: Option<usize> },
+    /// A transform with a move or turn that is not finite.
+    InvalidTransform,
+    /// An attribute with a meaning that needs another type, such as a normal without 3 floats.
+    InvalidMeaning { name: String, level: Level, meaning: Meaning, size: usize, holds: Holds },
+    /// An attribute that has different types in the geometries to merge.
+    MergeType { name: String, level: Level, first: (Holds, usize), geometry: usize, found: (Holds, usize) },
+    /// An attribute that has different meanings in the geometries to merge.
+    MergeMeaning { name: String, level: Level, first: Meaning, geometry: usize, found: Meaning },
+    /// A point that asks for a shape that is not there.
+    MissingShape { name: String, point: usize, available: Vec<String> },
+    /// Two shapes with the same name.
+    DuplicateShape { name: String },
     /// A distance between pieces that is not a number above 0.
     InvalidDistance { value: f64 },
     /// A rule that puts too many places along a rail.
@@ -89,7 +103,7 @@ pub enum Error {
     InvalidStep { value: f64 },
     /// A solid or clearance that needs too many checks to see if it is within a field.
     TooManyChecks { piece: String, checks: f64, most: u32 },
-    /// A piece to grow from, with a position or orientation that is not finite.
+    /// A point where something is placed, with a position or direction that is not finite.
     NotFinite { name: &'static str, number: usize },
     /// Two pieces to grow from that fill the same space.
     PiecesOverlap { first: usize, second: usize },
@@ -214,13 +228,45 @@ impl fmt::Display for Error {
                 f,
                 "the socket {socket} of the piece {piece} has no direction: out and up cannot be 0 or parallel"
             ),
-            Error::UnnamedPieces => f.write_str(
-                "the points do not say which piece they are: they need a point attribute name that holds text with size 1",
+            Error::UnnamedPoints => f.write_str(
+                "the points do not say what stands there: they need a point attribute name that holds text with size 1",
             ),
-            Error::InvalidOrient { size, holds } => write!(
+            Error::InvalidPlacing { name, expected, size, holds } => write!(
                 f,
-                "the point attribute orient has to hold floats with size 4, and this holds {holds} with size {size}"
+                "the point attribute {name} has to hold floats with size {expected}, and this holds {holds} with size {size}"
             ),
+            Error::InvalidScale { value, point: None } => {
+                write!(f, "the scale is {value}: it has to be a number above 0 in each direction")
+            }
+            Error::InvalidScale { value, point: Some(point) } => write!(
+                f,
+                "the scale of point {point} is {value}: pscale and scale have to be above 0. To have nothing there, \
+                 delete the point first"
+            ),
+            Error::InvalidTransform => f.write_str("the translate and rotate of a transform have to be finite numbers"),
+            Error::InvalidMeaning { name, level, meaning, size, holds } => write!(
+                f,
+                "the {level} attribute {name} means {meaning:?}, which needs floats with size {}, and it holds {holds} \
+                 with size {size}: change its meaning or its values",
+                if *meaning == Meaning::Quaternion { 4 } else { 3 }
+            ),
+            Error::MergeType { name, level, first, geometry, found } => write!(
+                f,
+                "the {level} attribute {name} holds {} with size {} in geometry {geometry}, and {} with size {} in one \
+                 before it: make them the same, or remove one",
+                found.0, found.1, first.0, first.1
+            ),
+            Error::MergeMeaning { name, level, first, geometry, found } => write!(
+                f,
+                "the {level} attribute {name} means {found:?} in geometry {geometry}, and {first:?} in one before it: \
+                 make them the same, or remove one"
+            ),
+            Error::MissingShape { name, point, available } => {
+                write!(f, "there is no shape named {name}, for point {point}: there are {}", list(available))
+            }
+            Error::DuplicateShape { name } => {
+                write!(f, "there is more than one shape named {name}: each one needs its own name")
+            }
             Error::InvalidDistance { value } => {
                 write!(f, "the distance between pieces along a rail is {value}: it has to be a number above 0")
             }
@@ -270,7 +316,7 @@ impl fmt::Display for Error {
                  with a larger step"
             ),
             Error::NotFinite { name, number } => {
-                write!(f, "the point attribute {name} is not finite for point {number}: a piece cannot stand there")
+                write!(f, "the point attribute {name} is not finite for point {number}: nothing can be placed there")
             }
             Error::PiecesOverlap { first, second } => write!(
                 f,

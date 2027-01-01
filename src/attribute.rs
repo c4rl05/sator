@@ -1,4 +1,4 @@
-use crate::{Error, Holds};
+use crate::{Error, Holds, Level};
 use std::sync::Arc;
 
 /// Plain values, all of one type.
@@ -201,6 +201,51 @@ impl Attribute {
             }
         }
         Self { values: Arc::new(values), offsets: offsets.map(Arc::new), ..self.clone() }
+    }
+
+    /// The attribute of several geometries one after another. Each part is an attribute, if the
+    /// geometry has it, and how many elements there are. Those without it get the default.
+    pub(crate) fn merged(name: &str, level: Level, parts: &[(Option<&Self>, usize)]) -> Result<Self, Error> {
+        let first = parts.iter().find_map(|(part, _)| *part).expect("one of the geometries has it");
+        let mut merged = Self { values: Arc::new(first.values.empty_like()), ..first.clone() };
+        let mut values = first.values.empty_like();
+        let mut offsets = first.offsets.as_ref().map(|_| vec![0u32]);
+        for (geometry, &(part, count)) in parts.iter().enumerate() {
+            let Some(part) = part else {
+                for _ in 0..count {
+                    values.extend(&first.default, 0..first.default.len());
+                    if let Some(offsets) = &mut offsets {
+                        offsets.push((values.len() / first.size) as u32);
+                    }
+                }
+                continue;
+            };
+            if (part.size, part.is_array(), part.values.holds()) != (first.size, first.is_array(), first.values.holds()) {
+                // For two arrays, what differs is what is in them.
+                let both = part.is_array() && first.is_array();
+                let kind = |a: &Self| (if both { a.values.holds() } else { a.holds() }, a.size);
+                return Err(Error::MergeType { name: name.into(), level, first: kind(first), geometry, found: kind(part) });
+            }
+            if merged.meaning == Meaning::None {
+                merged.meaning = part.meaning;
+            } else if part.meaning != Meaning::None && part.meaning != merged.meaning {
+                let (first, found) = (merged.meaning, part.meaning);
+                return Err(Error::MergeMeaning { name: name.into(), level, first, geometry, found });
+            }
+            let start = (values.len() / first.size) as u32;
+            values.extend(&part.values, 0..part.values.len());
+            if let (Some(offsets), Some(more)) = (&mut offsets, &part.offsets) {
+                offsets.extend(more[1..].iter().map(|offset| start + offset));
+            }
+        }
+        merged.values = Arc::new(values);
+        merged.offsets = offsets.map(Arc::new);
+        Ok(merged)
+    }
+
+    /// The same attribute with other numbers, as many as there were.
+    pub(crate) fn with_floats(&self, floats: Vec<f32>) -> Self {
+        Self { values: Arc::new(Values::Float(floats)), ..self.clone() }
     }
 
     /// The same attribute with new elements at the end, which get the default.

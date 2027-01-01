@@ -1,6 +1,6 @@
 use sator::kit::{Along, Growth, Piece, Place, Rule, Socket, Solid, grow};
-use sator::operations::{delete, grid, set_attribute};
-use sator::{Attribute, Error, Field, Geometry, Holds, Level, Values, math};
+use sator::operations::{Transform, copy_named_to_points, copy_to_points, delete, grid, merge, set_attribute, transform};
+use sator::{Attribute, Error, Field, Geometry, Holds, Level, Meaning, Values, math};
 
 #[path = "../examples/checksum.rs"]
 mod checksum;
@@ -254,6 +254,159 @@ fn mistakes_are_reported() {
     assert_eq!(set(Level::Primitive, "out", p()), missing);
 }
 
+fn floats(size: usize, values: &[f32]) -> Attribute {
+    Attribute::new(size, Values::Float(values.to_vec())).unwrap()
+}
+
+fn texts(values: &[&str]) -> Attribute {
+    Attribute::new(1, Values::String(values.iter().map(|x| x.to_string()).collect())).unwrap()
+}
+
+fn assert_close(a: &[f32], b: &[f32]) {
+    assert!(a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5), "{a:?} is not {b:?}");
+}
+
+#[test]
+fn merging_keeps_everything_and_fills_in_defaults() {
+    let mut a = two_triangles();
+    a.set_attribute(Level::Primitive, "name", texts(&["a", "b"])).unwrap();
+    a.set_attribute(Level::Detail, "title", texts(&["first"])).unwrap();
+    a.set_group(Level::Point, "last", vec![false, false, false, true]).unwrap();
+    a.set_edge_group("sides", [[0, 1]]).unwrap();
+    let mut b = two_triangles();
+    b.set_attribute(Level::Point, "weight", floats(1, &[1., 2., 3., 4.]).with_default(Values::Float(vec![0.5])).unwrap()).unwrap();
+    b.set_attribute(Level::Point, "list", Attribute::arrays(1, &[1, 0, 2, 1], Values::Int(vec![7, 8, 9, 10])).unwrap()).unwrap();
+    b.set_attribute(Level::Detail, "title", texts(&["second"])).unwrap();
+    b.set_edge_group("sides", [[2, 3]]).unwrap();
+    let dots = Geometry::from_points(vec![[9.0; 3]]);
+    let g = merge([&a, &dots, &b]).unwrap();
+    assert_eq!([Level::Point, Level::Vertex, Level::Primitive, Level::Detail].map(|level| g.count(level)), [9, 12, 4, 1]);
+    assert_eq!(g.vertices(), [0, 1, 2, 2, 1, 3, 5, 6, 7, 7, 6, 8]);
+    assert_eq!(g.primitives().iter().map(|p| p.first_vertex).collect::<Vec<_>>(), [0, 3, 6, 9]);
+    assert_eq!(g.positions()[12..18], [9., 9., 9., 0., 0., 0.]);
+    assert_eq!(g.attribute(Level::Primitive, "name").unwrap().strings().unwrap(), ["a", "b", "", ""]);
+    assert_eq!(g.attribute(Level::Point, "weight").unwrap().floats().unwrap(), [0.5, 0.5, 0.5, 0.5, 0.5, 1., 2., 3., 4.]);
+    let list = g.attribute(Level::Point, "list").unwrap();
+    assert_eq!((list.count(), list.range(4), list.range(5), list.range(7), list.range(8)), (9, 0..0, 0..1, 1..3, 3..4));
+    assert_eq!(g.attribute(Level::Detail, "title").unwrap().strings().unwrap(), ["first"]);
+    assert_eq!(g.group(Level::Point, "last").unwrap(), [false, false, false, true, false, false, false, false, false]);
+    assert_eq!(g.edge_group("sides").unwrap().iter().collect::<Vec<_>>(), [&[0, 1], &[7, 8]]);
+    assert_eq!(merge([&a]).unwrap(), a);
+    assert_eq!(merge([]).unwrap(), Geometry::default());
+
+    let with = |attribute| {
+        let mut g = Geometry::from_points(vec![[0.0; 3]]);
+        g.set_attribute(Level::Point, "x", attribute).unwrap();
+        g
+    };
+    let wrong = |a, b| merge([&dots, &with(a), &with(b)]).unwrap_err().to_string();
+    assert_eq!(wrong(floats(1, &[0.]), floats(3, &[0.; 3])), "the point attribute x holds floats with size 3 in geometry 2, and floats with size 1 in one before it: make them the same, or remove one");
+    let array = |values| Attribute::arrays(1, &[1], values).unwrap();
+    assert_eq!(wrong(floats(1, &[0.]), array(Values::Float(vec![0.]))), "the point attribute x holds arrays with size 1 in geometry 2, and floats with size 1 in one before it: make them the same, or remove one");
+    assert_eq!(wrong(array(Values::Int(vec![0])), array(Values::Float(vec![0.]))), "the point attribute x holds floats with size 1 in geometry 2, and integers with size 1 in one before it: make them the same, or remove one");
+    let meaning = |meaning| floats(3, &[0.; 3]).with_meaning(meaning);
+    assert_eq!(wrong(meaning(Meaning::Vector), meaning(Meaning::Normal)), "the point attribute x means Normal in geometry 2, and Vector in one before it: make them the same, or remove one");
+}
+
+#[test]
+fn a_transform_moves_attributes_as_their_meaning_says() {
+    let mut g = Geometry::from_points(vec![[1.0, 0.0, 0.0]]);
+    let leaning = [0.6, 0.8, 0.0];
+    for (name, attribute) in [
+        ("N", floats(3, &[1.2, 1.6, 0.0])),
+        ("v", floats(3, &leaning)),
+        ("Cd", floats(3, &leaning)),
+        ("other", floats(3, &leaning)),
+        ("orient", floats(4, &[0., 0., 0., 1.])),
+        ("pscale", floats(1, &[2.0])),
+    ] {
+        g.set_attribute(Level::Point, name, attribute).unwrap();
+    }
+    g.set_attribute(Level::Detail, "center", floats(3, &[1., 0., 0.]).with_meaning(Meaning::Position)).unwrap();
+    // Scaled to (2, 0, 0), turned to (0, 2, 0), and then moved.
+    let change = Transform { translate: [0.0, 0.0, 5.0], rotate: [0.0, 0.0, 90.0], scale: [2.0, 1.0, 1.0] };
+    let moved = transform(&g, &change).unwrap();
+    let get = |name| moved.attribute(Level::Point, name).unwrap().floats().unwrap();
+    assert_close(moved.positions(), &[0., 2., 5.]);
+    assert_close(moved.attribute(Level::Detail, "center").unwrap().floats().unwrap(), &[0., 2., 5.]);
+    assert_close(get("v"), &[-0.8, 1.2, 0.]);
+    // Square to what was square to it, (-0.8, 0.6, 0), and still 2 long.
+    let (n, along) = (get("N"), [-0.6, -1.6, 0.0]);
+    assert!((n[0] * along[0] + n[1] * along[1]).abs() < 1e-5);
+    assert!(((n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() - 2.0).abs() < 1e-5);
+    assert_close(get("orient"), &[0., 0., 0.5f32.sqrt(), 0.5f32.sqrt()]);
+    assert_eq!((get("Cd"), get("other"), get("pscale")), (&leaning[..], &leaning[..], &[2.0][..]));
+    // About X first, then Y, then Z.
+    let turned = transform(&Geometry::from_points(vec![[0., 1., 0.]]), &Transform { rotate: [90.0, 90.0, 0.0], ..Default::default() }).unwrap();
+    assert_close(turned.positions(), &[1., 0., 0.]);
+    assert_eq!(transform(&g, &Transform::default()).unwrap().positions(), g.positions());
+
+    let wrong = |change| transform(&g, &change).unwrap_err().to_string();
+    assert_eq!(wrong(Transform { scale: [1.0, -1.0, 1.0], ..Default::default() }), "the scale is -1: it has to be a number above 0 in each direction");
+    assert_eq!(wrong(Transform { rotate: [f64::NAN, 0.0, 0.0], ..Default::default() }), "the translate and rotate of a transform have to be finite numbers");
+    g.set_attribute(Level::Point, "flow", floats(2, &[0., 1.]).with_meaning(Meaning::Vector)).unwrap();
+    assert_eq!(transform(&g, &change).unwrap_err().to_string(), "the point attribute flow means Vector, which needs floats with size 3, and it holds floats with size 2: change its meaning or its values");
+}
+
+#[test]
+fn copies_are_placed_like_in_houdini() {
+    // Its points show where the axes of a copy go.
+    let axes = Geometry::from_points(vec![[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
+    let copy = |attributes: &[(&str, &[f32])]| {
+        let mut point = Geometry::from_points(vec![[0.0; 3]]);
+        for (name, values) in attributes {
+            point.set_attribute(Level::Point, name, floats(values.len(), values)).unwrap();
+        }
+        copy_to_points(&axes, &point).map(|g| g.positions().to_vec())
+    };
+    let half = 0.5f32.sqrt();
+    let (orient, n, up): (&[f32], &[f32], &[f32]) = (&[0., 0., half, half], &[5., 0., 0.], &[1., 0., 2.]);
+    assert_close(&copy(&[]).unwrap(), &[1., 0., 0., 0., 1., 0., 0., 0., 1.]);
+    assert_close(&copy(&[("orient", orient), ("N", n)]).unwrap(), &[0., 1., 0., -1., 0., 0., 0., 0., 1.]);
+    // Z along N, and Y as close to up as it can be.
+    assert_close(&copy(&[("N", n), ("up", up), ("v", &[0., 1., 0.])]).unwrap(), &[0., 1., 0., 0., 0., 1., 1., 0., 0.]);
+    // The shortest turn.
+    assert_close(&copy(&[("v", n)]).unwrap(), &[0., 0., -1., 0., 1., 0., 1., 0., 0.]);
+    assert_close(&copy(&[("N", n), ("up", n)]).unwrap(), &[0., 0., -1., 0., 1., 0., 1., 0., 0.]);
+    assert_close(&copy(&[("N", &[0., 0., -1.])]).unwrap()[6..], &[0., 0., -1.]);
+    assert_close(&copy(&[("N", &[0.; 3])]).unwrap(), &[1., 0., 0., 0., 1., 0., 0., 0., 1.]);
+    assert_close(&copy(&[("pscale", &[2.]), ("scale", &[1., 3., 0.5]), ("orient", orient)]).unwrap(), &[0., 2., 0., -6., 0., 0., 0., 0., 1.]);
+    let wrong = |attributes: &[(&str, &[f32])]| copy(attributes).unwrap_err().to_string();
+    assert_eq!(wrong(&[("pscale", &[0.])]), "the scale of point 0 is 0: pscale and scale have to be above 0. To have nothing there, delete the point first");
+    assert_eq!(wrong(&[("pscale", &[1., 1.])]), "the point attribute pscale has to hold floats with size 1, and this holds floats with size 2");
+    assert_eq!(wrong(&[("N", &[0., f32::NAN, 0.])]), "the point attribute N is not finite for point 0: nothing can be placed there");
+}
+
+#[test]
+fn copies_take_the_attributes_of_their_points() {
+    let shape = set_attribute(&two_triangles(), Level::Point, "Cd", &[1.0, 1.0, 1.0].into()).unwrap();
+    let shape = set_attribute(&shape, Level::Primitive, "side", &Field::Number).unwrap();
+    let dot = Geometry::from_points(vec![[0.0; 3]]);
+    let mut points = Geometry::from_points(vec![[0.0; 3], [5.0, 0.0, 0.0], [9.0, 0.0, 0.0]]);
+    points.set_attribute(Level::Point, "name", texts(&["dot", "pair", "dot"])).unwrap();
+    points.set_attribute(Level::Point, "id", Attribute::new(1, Values::Int(vec![7, 8, 9])).unwrap()).unwrap();
+    points.set_attribute(Level::Point, "pscale", floats(1, &[1., 2., 1.])).unwrap();
+    let shapes = [("pair", &shape), ("dot", &dot)];
+    let g = copy_named_to_points(&shapes, &points).unwrap();
+    assert_eq!(g.positions(), [0., 0., 0., 5., 0., 0., 7., 0., 0., 5., 2., 0., 7., 2., 0., 9., 0., 0.]);
+    assert_eq!(g.vertices(), [1, 2, 3, 3, 2, 4]);
+    assert_eq!(g.attribute(Level::Point, "id").unwrap().ints().unwrap(), [7, 8, 8, 8, 8, 9]);
+    assert_eq!(g.attribute(Level::Point, "name").unwrap().strings().unwrap()[4..], ["pair", "dot"]);
+    assert_eq!(g.attribute(Level::Point, "Cd").unwrap().floats().unwrap()[..6], [0., 0., 0., 1., 1., 1.]);
+    assert_eq!(g.attribute(Level::Primitive, "side").unwrap().floats().unwrap(), [0., 1.]);
+    assert!(g.attribute(Level::Point, "pscale").is_none());
+    // Without points there is nothing, but the attributes are the same.
+    let none = copy_named_to_points(&shapes, &delete(&points, Level::Point, &1.0.into()).unwrap()).unwrap();
+    assert_eq!((none.count(Level::Point), none.count(Level::Primitive)), (0, 0));
+    let all = |g: &Geometry, level| g.attributes(level).map(|(name, _)| name.to_string()).collect::<Vec<_>>();
+    assert_eq!((all(&none, Level::Point), all(&none, Level::Primitive)), (all(&g, Level::Point), all(&g, Level::Primitive)));
+
+    let wrong = |shapes: &[(&str, &Geometry)], points| copy_named_to_points(shapes, points).unwrap_err().to_string();
+    assert_eq!(wrong(&shapes[..1], &points), "there is no shape named dot, for point 0: there are pair");
+    assert_eq!(wrong(&[shapes[0], shapes[0]], &points), "there is more than one shape named pair: each one needs its own name");
+    assert!(wrong(&shapes, &two_triangles()).starts_with("the points do not say what stands there"));
+}
+
 #[test]
 fn a_structure_grows_without_overlaps_and_stays_inside() {
     let p = |axis| Field::position().component(axis).abs();
@@ -397,7 +550,7 @@ fn mistakes_in_a_kit_are_reported() {
     assert_eq!(wrong(&|_, _, g| g.rules[0].along = Along::Every(0.0)), "the distance between pieces along a rail is 0: it has to be a number above 0");
     assert_eq!(wrong(&|_, k, _| k[1].sockets[0].up = [-2.0, 0.0, 0.0]), "the socket in of the piece straight has no direction: out and up cannot be 0 or parallel");
     assert_eq!(wrong(&|_, _, g| g.within = Some(Field::position())), "the field that selects elements has size 3: it has to be 1, such as one component or the length");
-    assert!(wrong(&|s, _, _| *s = Geometry::from_points(vec![[0.0; 3]])).starts_with("the points do not say which piece they are"));
+    assert!(wrong(&|s, _, _| *s = Geometry::from_points(vec![[0.0; 3]])).starts_with("the points do not say what stands there"));
     assert_eq!(wrong(&|_, _, g| g.rules[0].along = Along::Every(f64::INFINITY)), "the distance between pieces along a rail is inf: it has to be a number above 0");
     let crowded = |along| wrong(&|_, k, g| { k[1].sockets[1].length = 4.0; g.rules[0].along = along });
     assert_eq!(crowded(Along::Every(1e-6)), "the rule for end makes 4000001 places along a rail: it can have up to 10000, with a larger distance or a smaller number");
@@ -417,7 +570,7 @@ fn mistakes_in_a_kit_are_reported() {
         *s = Geometry::from_points(places);
         s.set_attribute(Level::Point, "name", Attribute::new(1, Values::String(names)).unwrap()).unwrap();
     };
-    assert_eq!(wrong(&|s, _, _| at(s, vec![[0.0; 3], [5.0, f32::NAN, 0.0]])), "the point attribute P is not finite for point 1: a piece cannot stand there");
+    assert_eq!(wrong(&|s, _, _| at(s, vec![[0.0; 3], [5.0, f32::NAN, 0.0]])), "the point attribute P is not finite for point 1: nothing can be placed there");
     assert_eq!(wrong(&|s, _, _| at(s, vec![[9.0; 3], [0.5, 0.5, 0.0], [0.0; 3]])), "the pieces at point 1 and point 2 overlap: remove or move one of them before growing");
     // Pieces that touch are fine, also where 32 bits are too few to place them exactly.
     let mut touching = Geometry::default();

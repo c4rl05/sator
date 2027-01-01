@@ -1,6 +1,6 @@
 //! Reduces a varied piece of geometry to one number, to compare platforms bit for bit.
 
-use sator::operations::{delete, grid, set_attribute};
+use sator::operations::{Transform, copy_to_points, delete, grid, merge, set_attribute, transform};
 use sator::kit::{Along, Growth, Piece, Place, Rule, Socket, Solid, grow};
 use sator::{Attribute, Field, Geometry, Level, Values};
 
@@ -9,7 +9,7 @@ use sator::{Attribute, Field, Geometry, Level, Values};
 pub mod blocks;
 
 #[allow(dead_code)]
-pub const EXPECTED: u32 = 2486469481;
+pub const EXPECTED: u32 = 1992768469;
 
 /// Pipes one unit long, that go on or turn.
 pub fn pipes() -> Vec<Piece> {
@@ -62,7 +62,12 @@ pub extern "C" fn checksum() -> u32 {
     let pipes = grow(&start, &pipes(), &growth()).unwrap();
     // A block far away, which uses fields for where pieces are, and ids.
     let block = blocks::block(1, [1_000_000, -7, 3]).unwrap();
-    let values = [&pipes, &block].into_iter().flat_map(|g| ["P", "orient"].map(|name| g.attribute(Level::Point, name).unwrap().floats().unwrap()));
+    // The pipes on points that look along N, all moved, with normals that lean.
+    let points = set(grid([3, 2, 1], [9.1, 8.3, 1.0]), "N", Field::noise(p() * 0.3 + 0.2, 4) + [0.1, 0.2, 0.3]);
+    let points = set(points, "pscale", Field::random(1, 2) + 0.5);
+    let change = Transform { translate: [1.0, 2.0, 3.0], rotate: [10.0, 20.0, 30.0], scale: [1.1, 0.7, 1.3] };
+    let copies = transform(&merge([&copy_to_points(&pipes, &points).unwrap(), &block]).unwrap(), &change).unwrap();
+    let values = [&pipes, &block, &copies].into_iter().flat_map(|g| ["P", "orient"].map(|name| g.attribute(Level::Point, name).unwrap().floats().unwrap()));
     for value in values.flatten() {
         sum = (sum ^ value.to_bits()).wrapping_mul(0x0100_0193).rotate_left(5);
     }

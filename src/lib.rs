@@ -10,6 +10,7 @@ mod geometry;
 pub mod kit;
 pub mod math;
 pub mod operations;
+mod space;
 
 pub use attribute::{Attribute, Meaning, Values};
 pub use error::{Error, Holds};

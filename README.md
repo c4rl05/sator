@@ -33,7 +33,7 @@ fn main() -> Result<(), Error> {
 
 - **Geometry** with Houdini's data model: points, vertices, primitives and detail, with attributes and groups
 - **Fields**: attributes, math, noise and randomness
-- **Operations**: `grid`, `delete` and `set_attribute`
+- **Operations**: `grid`, `delete`, `set_attribute`, `merge`, `transform`, `copy_to_points` and `copy_named_to_points`
 - **Kits**: `grow` joins pieces at their sockets, such as pipes or scaffolds, without overlaps
 
 See [the architecture](docs/ARCHITECTURE.md) for the design and what comes next.

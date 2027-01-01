@@ -155,7 +155,8 @@ impl Geometry {
         self.attributes[level as usize].iter().map(|(name, attribute)| (name.as_str(), attribute))
     }
 
-    /// Adds an attribute, or replaces the one with that name on that level.
+    /// Adds an attribute, or replaces the one with that name on that level. Standard names, such
+    /// as `N`, get their usual meaning if it has none.
     pub fn set_attribute(&mut self, level: Level, name: &str, attribute: Attribute) -> Result<(), Error> {
         let expected = self.count(level);
         if attribute.count() != expected {
@@ -165,7 +166,8 @@ impl Geometry {
         if level == Level::Point && name == "P" && (size, holds) != (3, Holds::Floats) {
             return Err(Error::InvalidPosition { size, holds });
         }
-        self.attributes[level as usize].insert(name.into(), attribute);
+        let meaning = if attribute.meaning() == Meaning::None { standard_meaning(name, size, holds) } else { attribute.meaning() };
+        self.attributes[level as usize].insert(name.into(), attribute.with_meaning(meaning));
         Ok(())
     }
 
@@ -208,6 +210,72 @@ impl Geometry {
         }
         self.edge_groups.insert(name.into(), Arc::new(group));
         Ok(())
+    }
+
+    /// Several geometries as one.
+    pub(crate) fn merged(parts: &[&Self]) -> Result<Self, Error> {
+        let mut merged = Self::default();
+        let levels = [Level::Point, Level::Vertex, Level::Primitive, Level::Detail];
+        for level in levels {
+            let names: BTreeSet<&String> = parts.iter().flat_map(|part| part.attributes[level as usize].keys()).collect();
+            for name in names {
+                let all = parts.iter().map(|part| (part.attribute(level, name), part.count(level)));
+                let all: Vec<_> = if level == Level::Detail {
+                    // There is one detail, so the first one that has it wins.
+                    all.filter(|(attribute, _)| attribute.is_some()).take(1).collect()
+                } else {
+                    all.collect()
+                };
+                merged.attributes[level as usize].insert(name.clone(), Attribute::merged(name, level, &all)?);
+            }
+        }
+        for level in &levels[..3] {
+            let names: BTreeSet<&String> = parts.iter().flat_map(|part| part.groups[*level as usize].keys()).collect();
+            for name in names {
+                let members = parts.iter().flat_map(|part| match part.group(*level, name) {
+                    Some(group) => group.to_vec(),
+                    None => vec![false; part.count(*level)],
+                });
+                merged.groups[*level as usize].insert(name.clone(), Arc::new(members.collect()));
+            }
+        }
+        let (mut vertices, mut primitives) = (Vec::new(), Vec::new());
+        let mut edge_groups = BTreeMap::<String, BTreeSet<[u32; 2]>>::new();
+        for part in parts {
+            let (first_point, first_vertex) = (merged.point_count as u32, vertices.len() as u32);
+            vertices.extend(part.vertices.iter().map(|point| first_point + point));
+            let moved = |p: &Primitive| Primitive { first_vertex: first_vertex + p.first_vertex, ..*p };
+            primitives.extend(part.primitives.iter().map(moved));
+            for (name, edges) in &part.edge_groups {
+                let edges = edges.iter().map(|edge| edge.map(|point| first_point + point));
+                edge_groups.entry(name.clone()).or_default().extend(edges);
+            }
+            merged.point_count += part.point_count;
+        }
+        merged.vertices = Arc::new(vertices);
+        merged.primitives = Arc::new(primitives);
+        merged.edge_groups = edge_groups.into_iter().map(|(name, edges)| (name, Arc::new(edges))).collect();
+        Ok(merged)
+    }
+
+    /// The same attributes and groups, without any point, vertex or primitive.
+    pub(crate) fn emptied(&self) -> Self {
+        self.without(&vec![true; self.point_count], &vec![true; self.vertices.len()], &vec![true; self.primitives.len()])
+    }
+
+    /// Changes attributes without changing how many elements they are for.
+    pub(crate) fn map_attributes(
+        mut self,
+        change: impl Fn(Level, &str, &Attribute) -> Result<Option<Attribute>, Error>,
+    ) -> Result<Self, Error> {
+        for level in [Level::Point, Level::Vertex, Level::Primitive, Level::Detail] {
+            for (name, attribute) in &mut self.attributes[level as usize] {
+                if let Some(changed) = change(level, name, attribute)? {
+                    *attribute = changed;
+                }
+            }
+        }
+        Ok(self)
     }
 
     /// Removes points, and the vertices that use them. Primitives left without a shape go too.
@@ -276,5 +344,18 @@ impl Geometry {
             groups,
             edge_groups: edge_groups.collect(),
         }
+    }
+}
+
+/// An attribute with a standard name but another type is something else, and has no meaning.
+fn standard_meaning(name: &str, size: usize, holds: Holds) -> Meaning {
+    match (name, size, holds) {
+        ("P", 3, Holds::Floats) => Meaning::Position,
+        ("N", 3, Holds::Floats) => Meaning::Normal,
+        ("v" | "up", 3, Holds::Floats) => Meaning::Vector,
+        ("orient", 4, Holds::Floats) => Meaning::Quaternion,
+        ("Cd", ..) => Meaning::Color,
+        ("uv", ..) => Meaning::TextureCoordinate,
+        _ => Meaning::None,
     }
 }

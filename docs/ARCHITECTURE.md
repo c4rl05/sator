@@ -123,7 +123,7 @@ A field reads attributes from the level it is evaluated on. Reading from another
 
 Some structures are made of pieces that join: pipes, scaffolds, fences, tracks. A kit describes the pieces, and `grow` joins them.
 
-- A **piece** has solids, which are the boxes it fills, a clearance, which has to stay empty, and sockets. How it looks is up to the application.
+- A **piece** has solids, which are the boxes it fills, a clearance, which has to stay empty, and sockets. How it looks is up to the application, which can copy a shape to the point of each piece by its name.
 - A **socket** is where pieces join: one place, or a rail where they can join anywhere. Two joined sockets look at each other.
 - A **rule** says what can join the sockets of one name, how it can be turned, and how often. How often is a field, so there can be dense and empty areas.
 
@@ -191,6 +191,7 @@ Work done on a GPU is outside this guarantee.
 Added since:
 
 - [Kits](#kits), to grow structures from pieces
+- Operations: merge, transform, copy to points
 
 Everything else waits until it is asked for, including other kinds of primitive.
 
